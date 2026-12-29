@@ -24,7 +24,11 @@ dashboard <── Forecast Ledger (SQLite) <── Forecast ─> Alert ─> Repo
 | Dashboard | `dashboard/` |
 | Automation | `.github/workflows/` |
 
-Design choices, issues and limits are in [docs/REPORT.md](docs/REPORT.md). Measured results are written to `docs/RESULTS.md` by a command, never by hand.
+- [docs/REPORT.md](docs/REPORT.md): design choices, issues, fixes and limits
+- [docs/RESULTS.md](docs/RESULTS.md): measured results, written by a command
+- [docs/EDA.md](docs/EDA.md): analysis of each metric
+- [docs/AUDIT.md](docs/AUDIT.md): requirement checklist with evidence
+- [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md): everything it needs
 
 ## Run it on Windows
 
@@ -39,6 +43,7 @@ cp .env.example .env                                   # keys are optional, see 
 python -m agentweather train                           # downloads history on first use
 python -m agentweather replay --days 14                # out-of-sample track record for the Drift Agent
 python -m agentweather hourly                          # ingest, then all four agents
+python -m agentweather eda                             # writes docs/EDA.md
 python -m agentweather results                         # writes docs/RESULTS.md
 streamlit run dashboard/app.py
 ```
