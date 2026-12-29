@@ -226,3 +226,12 @@ def test_model_from_an_older_feature_set_is_retired_not_misused(data, state, mon
     assert registry.usable("temperature")
     monkeypatch.setattr(registry_module, "FEATURE_VERSION", 99)
     assert registry.load("temperature") is None and (state / "models/temperature/v1/model.joblib").exists()
+
+
+@pytest.mark.parametrize("name", ["ci", "hourly", "train"])
+def test_workflows_are_valid_and_carry_no_secrets(name):
+    import yaml
+    text = (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
+    flow = yaml.safe_load(text)
+    assert next(iter(flow["jobs"].values()))["steps"] and "permissions" in flow
+    assert "gsk_" not in text and "schedule" in flow.get(True, {}) or name == "ci"

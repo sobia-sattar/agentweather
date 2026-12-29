@@ -46,4 +46,5 @@ jobs:
         run: scripts/state.sh push
       - name: Report failure
         if: failure()
-        run: scripts/notify.sh "Pipeline failure: $GITHUB_WORKFLOW" "The run failed. See its logs."
+        run: |
+          scripts/notify.sh "Pipeline failure: $GITHUB_WORKFLOW" "The run failed. See its logs."

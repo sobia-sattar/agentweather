@@ -365,10 +365,12 @@ def models_page():
     if rep.get("alert_quality"):
         st.subheader("Alert quality on the test year")
         st.caption("Compares hours forecast to cross each alert threshold with hours that did.")
+        wide = rep.get("alert_coverage", {})
         q = pd.DataFrame([{"Metric": LABEL[k], "Threshold": v["threshold"], "Actual hours": v["events"], "Hits": v["hits"],
-                           "Misses": v["misses"], "False alarms": v["false_alarms"], "Precision": v["precision"], "Recall": v["recall"]}
+                           "Misses": v["misses"], "False alarms": v["false_alarms"], "Precision": v["precision"], "Recall": v["recall"],
+                           "Recall with possible alerts": wide.get(k, {}).get("recall"), "Precision with possible alerts": wide.get(k, {}).get("precision")}
                           for k, v in rep["alert_quality"].items()])
-        st.dataframe(q, hide_index=True, width="stretch", column_config={k: st.column_config.NumberColumn(format="%.2f") for k in ("Precision", "Recall")})
+        st.dataframe(q, hide_index=True, width="stretch", column_config={k: st.column_config.NumberColumn(format="%.2f") for k in ("Precision", "Recall", "Recall with possible alerts", "Precision with possible alerts")})
 
 
 def explain_page():

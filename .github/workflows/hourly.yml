@@ -44,8 +44,11 @@ jobs:
         run: gh workflow run train.yml -f reason=drift
       - name: Alert the team about drift
         if: steps.run.outputs.drift == 'true'
-        env: {MESSAGE: "${{ steps.run.outputs.drift_message }}"}
-        run: scripts/notify.sh "Drift detected" "$MESSAGE"
+        env:
+          MESSAGE: ${{ steps.run.outputs.drift_message }}
+        run: |
+          scripts/notify.sh "Drift detected" "$MESSAGE"
       - name: Report failure
         if: failure()
-        run: scripts/notify.sh "Pipeline failure: $GITHUB_WORKFLOW" "The run failed. See its logs."
+        run: |
+          scripts/notify.sh "Pipeline failure: $GITHUB_WORKFLOW" "The run failed. See its logs."

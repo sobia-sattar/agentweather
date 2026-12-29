@@ -43,6 +43,11 @@ def write_results(ledger: Ledger):
     out.append(_table(["Metric", "Threshold", "Actual hours", "Hits", "Misses", "False alarms", "Precision", "Recall"], [
         ["Heat index" if t == "heat" else TARGETS[t].label, q["threshold"], q["events"], q["hits"], q["misses"], q["false_alarms"], _f(q["precision"], 2), _f(q["recall"], 2)]
         for t, q in rep["alert_quality"].items()]))
+    if rep.get("alert_coverage"):
+        out.append("Counting 'possible' alerts too (upper end of the 80% interval crosses the threshold):\n")
+        out.append(_table(["Metric", "Threshold", "Actual hours", "Covered", "Missed", "False alarms", "Precision", "Recall"], [
+            ["Heat index" if t == "heat" else TARGETS[t].label, q["threshold"], q["events"], q["hits"], q["misses"],
+             q["false_alarms"], _f(q["precision"], 2), _f(q["recall"], 2)] for t, q in rep["alert_coverage"].items()]))
     q = ledger.query
     for title, sql in (
         ("Agent performance", "SELECT agent, COUNT(*) runs, SUM(status='ok') ok, SUM(status='degraded') degraded, SUM(status='failed') failed, "

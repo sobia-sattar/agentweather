@@ -70,7 +70,7 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
               "windows": {k: [iso(a), iso(b)] for k, (a, b) in windows.items()},
               "origins": {"train": len(fit_origins), **{k: len(v) for k, v in evals.items()}, "gate": len(gate)},
               "targets": {}}
-    test_predictions, explanations = {}, {}
+    test_predictions, test_upper, explanations = {}, {}, {}
 
     for target in targets or TARGETS:
         rows, scores, preds = [], {}, {}
@@ -109,6 +109,7 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
         residual = truth["validation"] - preds[winner]["validation"]
         interval = {"low": np.nanquantile(residual, INTERVAL[0], axis=0).tolist(),
                     "high": np.nanquantile(residual, INTERVAL[1], axis=0).tolist()}
+        test_upper[target] = preds[winner]["test"] + interval["high"]
         inside = ((truth["test"] >= preds[winner]["test"] + interval["low"])
                   & (truth["test"] <= preds[winner]["test"] + interval["high"]))[~np.isnan(truth["test"])]
 
@@ -146,6 +147,13 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
         report["alert_quality"]["heat"] = event_scores(
             heat_index(data.y("temperature", test), data.y("humidity", test)),
             heat_index(test_predictions["temperature"], test_predictions["humidity"]), THRESHOLDS["heat"])
+    # Hours covered by any alert: 'likely', or 'possible' when only the interval's upper end crosses.
+    report["alert_coverage"] = {t: event_scores(data.y(t, test), test_upper[t], limit)
+                                for t, limit in THRESHOLDS.items() if t in test_upper}
+    if {"temperature", "humidity"} <= set(test_upper):
+        report["alert_coverage"]["heat"] = event_scores(
+            heat_index(data.y("temperature", test), data.y("humidity", test)),
+            heat_index(test_upper["temperature"], test_predictions["humidity"]), THRESHOLDS["heat"])
     report["drift_thresholds"] = calibrate(data)
     write_json(state_dir() / "training_report.json", report)
     write_json(state_dir() / "explanations.json", explanations)
