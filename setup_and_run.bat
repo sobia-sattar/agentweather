@@ -10,8 +10,9 @@ echo [%date% %time%] started > "%LOG%"
 
 if exist .venv\Scripts\python.exe goto have_venv
 set "PY="
-for %%V in (3.12 3.13 3.11) do if not defined PY (py -%%V -c "import sys" >nul 2>nul && set "PY=py -%%V")
-if not defined PY python -c "import sys; sys.exit(not (3,11) <= sys.version_info[:2] <= (3,13))" >nul 2>nul && set "PY=python"
+for %%V in (3.12 3.13 3.14 3.11) do if not defined PY (py -%%V -c "import sys" >nul 2>nul && set "PY=py -%%V")
+if not defined PY python -c "import sys; sys.exit(not (3,11) <= sys.version_info[:2] <= (3,14))" >nul 2>nul && set "PY=python"
+for %%V in (312 313 314 311) do if not defined PY if exist "%ProgramFiles%\Python%%V\python.exe" set PY="%ProgramFiles%\Python%%V\python.exe"
 if not defined PY goto no_python
 echo Creating the environment with %PY%
 echo [%time%] python: %PY% >> "%LOG%"
@@ -47,7 +48,7 @@ start "" /b cmd /c "timeout /t 6 /nobreak >nul & start http://localhost:8501"
 goto end
 
 :no_python
-echo Python 3.11, 3.12 or 3.13 was not found. Install it from https://www.python.org/downloads/ and run this again.
+echo Python 3.11 to 3.14 was not found. Python 3.15 is too new for pandas. Install 3.14 from https://www.python.org/downloads/ and run this again.
 echo [%time%] FAILED: no suitable Python >> "%LOG%"
 pause
 exit /b 1

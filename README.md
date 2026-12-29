@@ -28,7 +28,7 @@ Design choices, issues and limits are in [docs/REPORT.md](docs/REPORT.md). Measu
 
 ## Run it on Windows
 
-Double-click `setup_and_run.bat`. It needs Python 3.11 to 3.13. The first run installs packages, downloads about four years of data and trains.
+Double-click `setup_and_run.bat`. It needs Python 3.11 to 3.14 (pandas has no build for 3.15 yet). The first run installs packages, downloads about four years of data and trains.
 
 ## Run it anywhere
 
