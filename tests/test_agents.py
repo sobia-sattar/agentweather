@@ -1,0 +1,161 @@
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from agentweather import llm
+from agentweather.agents import run_agents
+from agentweather.agents import graph as graph_module
+from agentweather.agents.context import Context
+from agentweather.agents.report import facts, template, wrong_numbers
+from agentweather.hazards import detect, heat_index
+from agentweather.ledger import FORECAST_COLUMNS, iso
+from agentweather.registry import ModelRegistry
+from agentweather.training import train
+
+
+@pytest.fixture
+def ctx(data, ledger, state):
+    registry = ModelRegistry()
+    train(data, ledger, registry, None, {"persistence", "seasonal_naive", "climatology", "ridge", "logistic"})
+    return Context(data, ledger, registry)
+
+
+def frame(**cols):
+    base = dict(aqi=60, temperature=25, humidity=50, precipitation=0, uv_index=3, wind_speed=10, wind_direction=200, rain_prob=0)
+    df = pd.DataFrame({k: np.full(24, float(cols.get(k, v))) if np.isscalar(cols.get(k, v)) else cols[k] for k, v in base.items()})
+    df["target_time"] = pd.date_range("2026-07-01", periods=24, freq="h", tz="UTC")
+    df["intervals"] = [cols.get("intervals", {})] * 24
+    return df
+
+
+def test_full_graph_leaves_a_complete_trail(ctx):
+    run_id, outcomes = run_agents(ctx)
+    assert list(outcomes) == ["forecast", "alert", "report", "drift"]
+    assert {o["status"] for o in outcomes.values()} == {"ok"}
+    fc = ctx.ledger.forecast(run_id)
+    assert len(fc) == 24 and fc[FORECAST_COLUMNS].notna().all().all()
+    assert fc.target_time.iloc[0] == ctx.data.index[-1] + pd.Timedelta(hours=1)
+    for r in fc.itertuples():
+        for k, (lo, hi) in r.intervals.items():
+            assert lo <= getattr(r, k) <= hi
+    trail = ctx.ledger.query("SELECT agent, latency_ms, decision FROM agent_runs WHERE run_id=?", (run_id,))
+    assert len(trail) == 4 and (trail.latency_ms > 0).all() and trail.decision.notna().all()
+    assert ctx.ledger.query("SELECT status FROM llm_calls").status.eq("skipped").all()     # no key: said so
+    assert ctx.ledger.query("SELECT author FROM reports").author[0] == "template"
+
+
+def test_missing_models_degrade_to_baseline(data, ledger, state):
+    run_id, outcomes = run_agents(Context(data, ledger, ModelRegistry()))
+    assert outcomes["forecast"]["status"] == "degraded" and len(ledger.forecast(run_id)) == 24
+    assert "fallback" in ledger.forecast(run_id).sources[0]["aqi"]
+
+
+def test_failed_forecast_skips_to_drift(ctx, monkeypatch):
+    calls = []
+
+    def boom(*_):
+        calls.append(1)
+        raise RuntimeError("model store offline")
+    monkeypatch.setattr(graph_module, "forecast", boom)
+    run_id, outcomes = run_agents(ctx)
+    assert list(outcomes) == ["forecast", "drift"] and len(calls) == 2
+    row = ctx.ledger.query("SELECT * FROM agent_runs WHERE agent='forecast'").iloc[-1]
+    assert row.status == "failed" and row.attempts == 2 and "offline" in row.error
+    assert ctx.ledger.query("SELECT status FROM runs WHERE run_id=?", (run_id,)).status[0] == "failed"
+
+
+@pytest.mark.parametrize("cols,expected", [
+    ({}, []),
+    ({"aqi": 100}, []), ({"aqi": 101}, [("aqi", "Advisory")]), ({"aqi": 151}, [("aqi", "Warning")]),
+    ({"aqi": 201}, [("aqi", "Severe")]), ({"aqi": 301}, [("aqi", "Emergency")]),
+    ({"uv_index": 7.9}, []), ({"uv_index": 8}, [("uv_index", "Advisory")]), ({"uv_index": 11}, [("uv_index", "Warning")]),
+    ({"wind_speed": 62}, [("wind_speed", "Warning")]), ({"precipitation": 20}, [("precipitation", "Severe")]),
+    ({"temperature": 38, "humidity": 60}, [("heat", "Emergency")]),
+])
+def test_alert_thresholds(cols, expected):
+    assert [(a["hazard"], a["severity"]) for a in detect(frame(**cols))] == expected
+
+
+def test_alert_window_and_possible_alerts():
+    aqi = np.full(24, 80.0)
+    aqi[5:9] = [120, 180, 160, 110]
+    a = detect(frame(aqi=aqi))[0]
+    assert (a["hours"], a["peak"], a["start_time"].hour, a["end_time"].hour, a["peak_time"].hour) == (4, 180, 5, 8, 6)
+    b = detect(frame(aqi=90, intervals={"aqi": [60, 170]}))[0]
+    assert (b["severity"], b["certainty"]) == ("Warning", "possible")
+
+
+def test_heat_index_against_nws_table():
+    f = lambda t, r: float(heat_index((t - 32) * 5 / 9, r)) * 9 / 5 + 32
+    assert f(90, 50) == pytest.approx(95, abs=1) and f(100, 60) == pytest.approx(129, abs=1.5) and f(70, 50) < 72
+
+
+def fake_llm(monkeypatch, replies):
+    seen = []
+
+    class Reply:
+        def __init__(self, item):
+            self.status_code = item if isinstance(item, int) else 200
+            self.ok, self.text, self.headers = self.status_code < 400, str(item), {}
+            self.body = {"choices": [{"message": {"content": item}}], "usage": {"total_tokens": 9}}
+
+        def json(self):
+            return self.body
+
+    def post(url, json=None, **_):
+        seen.append(json["model"])
+        return Reply(replies.pop(0))
+    monkeypatch.setattr(llm.requests, "post", post)
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    return seen
+
+
+def test_llm_falls_back_to_second_model(ledger, monkeypatch):
+    seen = fake_llm(monkeypatch, [429, 503, "hello"])
+    assert llm.ask(ledger, "r", "report", "s", "u") == ("hello", "openai/gpt-oss-20b")
+    assert seen == ["openai/gpt-oss-120b"] * 2 + ["openai/gpt-oss-20b"]
+    log = ledger.query("SELECT status, prompt, response FROM llm_calls ORDER BY id")
+    assert list(log.status) == ["error", "error", "ok"] and "[user]\nu" in log.prompt[0]
+
+
+def test_invented_numbers_are_rejected(ctx, monkeypatch):
+    fake_llm(monkeypatch, ["Big news\n\n" + "Temperatures hit 87 degrees tomorrow. " * 15] * 9)
+    run_id, _ = run_agents(ctx)
+    assert ctx.ledger.query("SELECT author FROM reports WHERE run_id=?", (run_id,)).author[0] == "template"
+    assert "rejected" in set(ctx.ledger.query("SELECT status FROM llm_calls WHERE agent='report'").status)
+
+
+def test_numbers_are_checked_against_the_right_metric(ctx):
+    run_id, _ = run_agents(ctx)
+    x = facts(ctx, run_id)
+    for key, new in {"temperature_c": {"low": 18, "high": 27}, "humidity_percent": {"low": 40, "high": 87},
+                     "wind_kmh": {"average": 12, "strongest": 20}, "air_quality_index": {"average": 150, "peak": 171},
+                     "rain": {"total_mm": 0.4, "highest_hourly_chance_percent": 9}}.items():
+        x[key].update(new)
+    x["alerts"] = []
+    ok = ("From 18 to 27 degrees, humidity between 40 and 87 percent, a 9% chance of rain, about 0.4 mm. The air "
+          "quality index peaks at 171. Winds reach 20 km/h.")
+    assert wrong_numbers(ok, x) == []
+    assert wrong_numbers("A high of 87 degrees.", x) == ["87"]
+    assert wrong_numbers("Winds of 40 km/h.", x) == ["40"]
+    assert wrong_numbers("The AQI will hit 87.", x) == ["87"]
+    assert wrong_numbers(template(x), x) == []
+
+
+def test_grounded_report_is_published(ctx, monkeypatch):
+    monkeypatch.setattr(graph_module, "alert", lambda *_: {"decision": "none"})
+    run_id, _ = run_agents(ctx)
+    fake_llm(monkeypatch, [template(facts(ctx, run_id))] * 9)
+    second, _ = run_agents(ctx)
+    assert ctx.ledger.query("SELECT author FROM reports WHERE run_id=?", (second,)).author[0].startswith("openai/")
+
+
+def test_daily_budget_stops_requests(ledger, monkeypatch):
+    seen = fake_llm(monkeypatch, ["x"] * 5)
+    now = iso(pd.Timestamp.now(tz="UTC"))
+    for m in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+        ledger.insert_many("llm_calls", [dict(run_id="r", agent="a", called_at=now, model=m, status="ok")] * 90)
+    assert llm.ask(ledger, "r", "a", "s", "u") is None and not seen

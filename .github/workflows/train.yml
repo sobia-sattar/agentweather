@@ -1,0 +1,49 @@
+name: Train models
+on:
+  schedule:
+    - cron: "42 20 * * *"     # 01:42 in Karachi
+  workflow_dispatch:
+    inputs:
+      reason: {description: Why this run was started, default: manual, required: false}
+permissions: {contents: write, issues: write}
+concurrency: {group: agentweather-state, cancel-in-progress: false}
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+      AQICN_TOKEN: ${{ secrets.AQICN_TOKEN }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+      HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12", cache: pip}
+      - name: Install
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+          if [ -n "$HOPSWORKS_API_KEY" ]; then pip install -r requirements-hopsworks.txt; fi
+      - name: Restore state
+        run: scripts/state.sh pull
+      - name: Train, compare, promote only if better
+        run: python -m agentweather train
+      - name: Seed the track record on the first run
+        run: |
+          python - <<'PY'
+          from agentweather.ledger import Ledger
+          import subprocess, sys
+          if Ledger().query("SELECT COUNT(*) n FROM forecasts").n[0] == 0:
+              subprocess.run([sys.executable, "-m", "agentweather", "replay", "--days", "14"], check=True)
+          PY
+      - name: Issue a forecast with the current champions
+        run: python -m agentweather hourly --no-ingest --retrain signal
+      - name: Publish state
+        if: always() && hashFiles('state/ledger.db') != ''
+        run: scripts/state.sh push
+      - name: Report failure
+        if: failure()
+        run: scripts/notify_failure.sh

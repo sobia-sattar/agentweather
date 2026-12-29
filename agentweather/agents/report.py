@@ -1,0 +1,108 @@
+"""Weather Report Agent: a news-style bulletin, checked against the forecast before it is stored."""
+from __future__ import annotations
+
+import json
+import re
+
+import numpy as np
+
+from ..config import config
+from ..ledger import iso, now_utc
+from ..llm import ask, ungrounded_numbers
+from .context import Context, clock, local
+
+SYSTEM = """You are the weather editor of a respected newspaper. Write a bulletin for the next 24 hours from the JSON
+facts only. First line: a headline of at most 12 words, without markup. Then a blank line, then three short
+paragraphs in plain prose: the overall picture; air quality, humidity, UV and wind; rain and practical advice.
+Mention every active alert. Use only numbers that appear in the facts, and round sensibly. Never invent causes,
+places, records or comparisons. 130 to 180 words. No lists, no markdown."""
+COMPASS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
+
+
+def aqi_category(value: float) -> str:
+    for limit, name in ((50, "good"), (100, "moderate"), (150, "unhealthy for sensitive groups"), (200, "unhealthy"),
+                        (300, "very unhealthy")):
+        if value <= limit:
+            return name
+    return "hazardous"
+
+
+def facts(ctx: Context, run_id: str) -> dict:
+    f = ctx.ledger.forecast(run_id)
+    if f.empty:
+        raise LookupError("no forecast in the ledger for this run")
+    at = lambda col, fn: clock(f["target_time"].iloc[int(fn(f[col].to_numpy(float)))])
+    rad = np.deg2rad(f["wind_direction"])
+    mean_dir = np.degrees(np.arctan2(np.sin(rad).mean(), np.cos(rad).mean())) % 360
+    alerts = ctx.ledger.query("SELECT hazard, severity, certainty, message FROM alerts WHERE run_id=?", (run_id,))
+    start, end = local(f["target_time"].iloc[0]), local(f["target_time"].iloc[-1])
+    return {
+        "city": config()["city"]["name"], "period": f"{start:%A %d %B %H:%M} to {end:%A %d %B %H:%M} local time",
+        "temperature_c": {"low": round(f.temperature.min()), "low_at": at("temperature", np.argmin),
+                          "high": round(f.temperature.max()), "high_at": at("temperature", np.argmax)},
+        "humidity_percent": {"low": round(f.humidity.min()), "high": round(f.humidity.max())},
+        "air_quality_index": {"average": round(f.aqi.mean()), "peak": round(f.aqi.max()),
+                              "peak_at": at("aqi", np.argmax), "category_at_peak": aqi_category(f.aqi.max())},
+        "uv_index": {"peak": round(f.uv_index.max(), 1), "peak_at": at("uv_index", np.argmax)},
+        "wind_kmh": {"average": round(f.wind_speed.mean()), "strongest": round(f.wind_speed.max()),
+                     "mostly_from": COMPASS[int((mean_dir + 22.5) // 45) % 8]},
+        "rain": {"total_mm": round(f.precipitation.sum(), 1), "highest_hourly_chance_percent": round(f.rain_prob.max() * 100)},
+        "alerts": alerts.to_dict("records")}
+
+
+UNITS = [(r"(?:°\s*C|degrees|°)", "temperature_c"), (r"(?:%|per\s?cent|percent)", "percent"), (r"km/h", "wind_kmh"),
+         (r"mm\b", "rain")]
+
+
+def wrong_numbers(text: str, x: dict) -> list[str]:
+    """Numbers the bulletin got wrong. A number with a unit must match a fact of that kind, so a
+    humidity of 87 cannot excuse 'a high of 87 degrees'."""
+    alerts = " ".join(a["message"] for a in x["alerts"])
+    facts_by_kind = {k: json.dumps(x[k]) + " " + alerts for k in ("temperature_c", "wind_kmh", "rain")}
+    facts_by_kind["percent"] = json.dumps([x["humidity_percent"], x["rain"]["highest_hourly_chance_percent"]])
+    wrong = ungrounded_numbers(text, json.dumps(x, ensure_ascii=False) + " 24")
+    for unit, kind in UNITS:
+        # "18°C", "18 to 27 degrees", "between 40 and 80 percent"
+        for m in re.finditer(rf"(\d+(?:\.\d+)?)(?:\s*(?:°\s*C?)?\s*(?:to|and|-|–)\s*(\d+(?:\.\d+)?))?\s*{unit}", text):
+            wrong += ungrounded_numbers(" ".join(g for g in m.groups() if g), facts_by_kind[kind])
+    for m in re.finditer(r"(?:AQI|[Aa]ir quality index|[Aa]ir-quality index)\D{0,40}?(\d+)", text):
+        wrong += ungrounded_numbers(m[1], json.dumps(x["air_quality_index"]) + " " + alerts)
+    return sorted(set(wrong))
+
+
+def template(x: dict) -> str:
+    t, a, u, w, r, h = (x[k] for k in ("temperature_c", "air_quality_index", "uv_index", "wind_kmh", "rain",
+                                       "humidity_percent"))
+    wet = r["highest_hourly_chance_percent"] >= 30
+    air = "Clean air" if a["peak"] <= 50 else f"Air quality {a['category_at_peak']}"
+    head = f"{x['city']}: {'rain possible' if wet else 'mostly dry'}, high of {t['high']}°C. {air}"
+    p1 = (f"{x['city']} can expect {'a chance of rain' if wet else 'mostly dry weather'} over the next 24 hours. Temperatures "
+          f"will range from {t['low']}°C around {t['low_at']} to {t['high']}°C around {t['high_at']}.")
+    p2 = (f"The air quality index should average {a['average']} and peak at {a['peak']} around {a['peak_at']}, which is "
+          f"rated {a['category_at_peak']}. Humidity will vary between {h['low']} and {h['high']} percent. The UV index "
+          f"peaks at {u['peak']} around {u['peak_at']}. Winds will come mostly from the {w['mostly_from']}, averaging "
+          f"{w['average']} km/h and reaching {w['strongest']} km/h.")
+    p3 = (f"The highest hourly chance of rain is {r['highest_hourly_chance_percent']} percent, with about "
+          f"{r['total_mm']} mm forecast in total.")
+    p3 += " " + " ".join(m["message"] for m in x["alerts"]) if x["alerts"] else " No weather alerts are in force."
+    return f"{head}\n\n{p1}\n\n{p2}\n\n{p3}"
+
+
+def report(ctx: Context, run_id: str) -> dict:
+    x = facts(ctx, run_id)
+    source = json.dumps(x, ensure_ascii=False)
+
+    def check(text):
+        head, _, body = text.partition("\n")
+        if len(body.split()) < 60 or len(head.split()) > 18:
+            return "wrong shape: needs a headline and a full bulletin"
+        wrong = wrong_numbers(text, x)
+        return f"numbers not in the facts: {wrong}" if wrong else None
+
+    answer = ask(ctx.ledger, run_id, "report", SYSTEM, source, check)
+    text, author = answer or (template(x), "template")
+    head, _, body = text.partition("\n")
+    ctx.ledger.insert("reports", run_id=run_id, issued_at=iso(now_utc()), headline=head.strip(" #*"),
+                      body=body.strip(), author=author)
+    return {"decision": f"Published bulletin written by {author}", "detail": {"headline": head.strip(" #*"),
+                                                                             "words": len(body.split())}}

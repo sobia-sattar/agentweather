@@ -1,0 +1,43 @@
+# AgentWeather configuration. Secrets never go here: they live in .env or GitHub Secrets.
+city:
+  name: Karachi
+  country: Pakistan
+  latitude: 24.8607
+  longitude: 67.0011
+  timezone: Asia/Karachi
+
+data:
+  history_start: "2022-08-05"   # first days of hourly CAMS global air quality at Open-Meteo
+  refresh_days: 7               # each hourly run re-reads this many days so late corrections land
+
+training:
+  horizon: 24
+  validation_days: 365          # a full year, so the monsoon and the smog season are both in it
+  test_days: 365
+  gate_days: 45                 # newest window, unseen by champion and challenger alike
+  purge_hours: 24               # gap between splits so no target window straddles a boundary
+  train_origin_step: 5          # hours between forecast origins (5 is coprime with 24)
+  eval_origin_step: 7
+  promotion_margin: 0.005       # challenger must beat champion by at least 0.5 %
+  min_wet_hours_for_rain_gate: 10
+  random_state: 42
+
+drift:
+  window_days: 14
+  reference_half_width_days: 30
+  psi_floor: 0.25
+  min_drifted_features: 3
+  model_window_days: 7
+  model_min_samples: 48
+  model_ratio_threshold: 1.35
+  retrain_cooldown_hours: 20
+
+llm:
+  base_url: https://api.groq.com/openai/v1
+  models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]   # tried in order
+  daily_request_budget: 90      # Groq's published limit is 100 a day per model
+  timeout_seconds: 40
+
+ledger:
+  forecast_retention_days: 120
+  log_retention_days: 90

@@ -1,0 +1,137 @@
+"""Feature engineering for direct multi-horizon forecasting.
+
+A row is a pair (origin t, horizon h). Every feature is known at t: `origin_features` looks
+only backwards, and `target-aligned` values sit at t+h-24, t+h-48..., which are at or before t
+because h <= 24. tests/test_features.py proves this by corrupting the future.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from .config import HORIZON, TARGETS, WET_HOUR_MM, config
+
+CORE = ["aqi", "pm2_5", "pm10", "ozone", "temperature", "humidity", "dew_point", "pressure", "cloud_cover",
+        "precipitation", "uv_index", "wind_speed", "wind_u", "wind_v"]
+HISTORY_HOURS = 24 * 8          # hours before the first usable origin
+
+
+def solar_elevation(times: pd.DatetimeIndex) -> np.ndarray:
+    """Sine of the sun's elevation, clipped at the horizon (NOAA approximation)."""
+    c = config()["city"]
+    doy = times.dayofyear.to_numpy() + times.hour.to_numpy() / 24
+    g = 2 * np.pi * (doy - 1) / 365.25
+    decl = (0.006918 - 0.399912 * np.cos(g) + 0.070257 * np.sin(g) - 0.006758 * np.cos(2 * g)
+            + 0.000907 * np.sin(2 * g))
+    eqt = 229.18 * (0.000075 + 0.001868 * np.cos(g) - 0.032077 * np.sin(g) - 0.014615 * np.cos(2 * g)
+                    - 0.040849 * np.sin(2 * g))
+    angle = np.radians((times.hour.to_numpy() * 60 + eqt + 4 * c["longitude"]) / 4 - 180)
+    lat = np.radians(c["latitude"])
+    return np.clip(np.sin(lat) * np.sin(decl) + np.cos(lat) * np.cos(decl) * np.cos(angle), 0, None)
+
+
+def calendar(times: pd.DatetimeIndex) -> pd.DataFrame:
+    local = times.tz_convert(config()["city"]["timezone"])
+    hour, doy = 2 * np.pi * local.hour / 24, 2 * np.pi * local.dayofyear / 365.25
+    return pd.DataFrame({"hour_sin": np.sin(hour), "hour_cos": np.cos(hour), "doy_sin": np.sin(doy),
+                         "doy_cos": np.cos(doy), "solar": solar_elevation(times)}, index=times)
+
+
+def origin_features(inputs: pd.DataFrame) -> pd.DataFrame:
+    """Backward-looking features for each hour. This is what the feature store holds."""
+    out = {f"{c}_now": inputs[c] for c in CORE}
+    for c in ["aqi", "temperature", "humidity", "wind_speed", "pressure", "precipitation", "uv_index"]:
+        s = inputs[c]
+        for lag in (1, 3, 6, 12):
+            out[f"{c}_change_{lag}h"] = s - s.shift(lag)
+        for window in (6, 24, 72, 168):
+            out[f"{c}_mean_{window}h"] = s.rolling(window, min_periods=window // 2).mean()
+        out[f"{c}_std_24h"] = s.rolling(24, min_periods=12).std()
+        out[f"{c}_max_24h"] = s.rolling(24, min_periods=12).max()
+    out["pressure_change_24h"] = inputs["pressure"].diff(24)
+    out["dew_point_depression"] = inputs["temperature"] - inputs["dew_point"]
+    out["wet_hours_24h"] = (inputs["precipitation"] >= WET_HOUR_MM).rolling(24, min_periods=12).sum()
+    out["wet_hours_168h"] = (inputs["precipitation"] >= WET_HOUR_MM).rolling(168, min_periods=84).sum()
+    return pd.DataFrame(out, index=inputs.index)
+
+
+ALIGNED = {"aqi": ["aqi", "pm2_5"], "temperature": ["temperature", "dew_point"], "humidity": ["humidity", "temperature"],
+           "precipitation": ["precipitation", "cloud_cover", "humidity"], "uv_index": ["uv_index", "cloud_cover"],
+           "wind_speed": ["wind_speed", "pressure"], "wind_u": ["wind_u", "wind_speed"],
+           "wind_v": ["wind_v", "wind_speed"], "rain_prob": ["precipitation", "cloud_cover", "humidity"]}
+
+
+def target_series(truth: pd.DataFrame, target: str) -> pd.Series:
+    if target == "rain_prob":
+        return (truth["precipitation"] >= WET_HOUR_MM).astype(float).where(truth["precipitation"].notna())
+    return truth[target]
+
+
+@dataclass
+class Dataset:
+    """Inputs, truth and everything models need to assemble rows, on one hourly index."""
+    inputs: pd.DataFrame
+    truth: pd.DataFrame
+    features: pd.DataFrame
+
+    @classmethod
+    def build(cls, inputs: pd.DataFrame, truth: pd.DataFrame) -> "Dataset":
+        return cls(inputs, truth, origin_features(inputs))
+
+    @property
+    def index(self) -> pd.DatetimeIndex:
+        return self.inputs.index
+
+    def origins(self, start=None, end=None, step: int = 1) -> np.ndarray:
+        """Positions t with enough history, start <= t and t + 24 h <= end."""
+        idx = self.index
+        first = HISTORY_HOURS if start is None else max(HISTORY_HOURS, idx.searchsorted(pd.Timestamp(start)))
+        last = len(idx) - HORIZON if end is None else idx.searchsorted(pd.Timestamp(end), side="right") - HORIZON
+        return np.arange(first, max(first, last), step)
+
+    def y(self, target: str, origins: np.ndarray) -> np.ndarray:
+        """Truth, shape (origins, 24). NaN where unobserved."""
+        values = target_series(self.truth, target).to_numpy(float)
+        return values[origins[:, None] + np.arange(1, HORIZON + 1)]
+
+    def series(self, target: str) -> np.ndarray:
+        return target_series(self.inputs, target).to_numpy(float)
+
+    def anchor(self, target: str, origins: np.ndarray) -> np.ndarray:
+        """The simple reference tabular models learn a correction to."""
+        s, h = self.series(target), np.arange(1, HORIZON + 1)
+        kind = TARGETS[target].anchor
+        if kind == "current":
+            return np.repeat(s[origins][:, None], HORIZON, axis=1)
+        if kind == "daily":
+            return s[origins[:, None] + h - 24]
+        return np.zeros((len(origins), HORIZON))
+
+    def aligned(self, target: str, origins: np.ndarray) -> tuple[np.ndarray, list[str]]:
+        """Values at the target's clock hour on earlier days: (origins, 24, k)."""
+        pos = origins[:, None] + np.arange(1, HORIZON + 1)
+        cols, names = [], []
+        for var in ALIGNED[target]:
+            s = self.inputs[var].to_numpy(float)
+            days = np.stack([s[pos - 24 * d] for d in range(1, 8)])
+            cols += [days[0], days[1], days[6], np.mean(days, axis=0)]
+            names += [f"{var}_same_hour_{x}" for x in ("1d_ago", "2d_ago", "7d_ago", "7d_mean")]
+        return np.stack(cols, axis=-1), names
+
+    def future_calendar(self, origins: np.ndarray) -> tuple[np.ndarray, list[str]]:
+        extended = pd.date_range(self.index[0], periods=len(self.index) + HORIZON, freq="h")
+        cal = calendar(extended)
+        names = [f"target_{c}" for c in cal]
+        return cal.to_numpy()[origins[:, None] + np.arange(1, HORIZON + 1)], names
+
+    def tensor(self, target: str, origins: np.ndarray) -> tuple[np.ndarray, list[str]]:
+        """Feature cube (origins, 24, k) for the tabular models."""
+        base = self.features.to_numpy(float)[origins]
+        base = np.repeat(base[:, None, :], HORIZON, axis=1)
+        aligned, a_names = self.aligned(target, origins)
+        cal, c_names = self.future_calendar(origins)
+        horizon = np.broadcast_to(np.arange(1, HORIZON + 1)[None, :, None], (len(origins), HORIZON, 1))
+        cube = np.concatenate([base, aligned, cal, horizon], axis=2).astype(np.float32)
+        return cube, [*self.features.columns, *a_names, *c_names, "horizon"]

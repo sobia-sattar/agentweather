@@ -1,0 +1,52 @@
+import numpy as np
+import pandas as pd
+
+from agentweather.agents.context import Context
+from agentweather.agents.graph import run_agents
+from agentweather.drift import data_drift, model_drift, psi
+from agentweather.features import Dataset
+from agentweather.registry import ModelRegistry
+from agentweather.quality import prepare
+
+
+def test_psi_separates_same_from_shifted():
+    rng = np.random.default_rng(0)
+    a = rng.normal(0, 1, 5000)
+    assert psi(a, rng.normal(0, 1, 2000)) < 0.05 < 0.5 < psi(a, rng.normal(1.5, 1, 2000))
+
+
+def shifted(raw):
+    df = raw.copy()
+    df.iloc[-14 * 24:, df.columns.get_indexer(["temperature", "pm2_5", "aqi", "wind_speed"])] *= 2.2
+    df["temperature"] = df["temperature"].clip(upper=54)
+    return Dataset.build(*prepare(df)[:2])
+
+
+def test_shifted_data_triggers_one_retrain(raw, ledger, state):
+    data = shifted(raw)
+    hits = {e["subject"] for e in data_drift(data) if e["drifted"]}
+    assert {"aqi", "pm2_5", "wind_speed"} <= hits
+    trained = []
+    ctx = Context(data, ledger, ModelRegistry())
+    _, first = run_agents(ctx, lambda: trained.append(1) or {})
+    _, second = run_agents(ctx, lambda: trained.append(1) or {})
+    assert first["drift"]["detail"]["retrain"] and "retrain" in first
+    assert not second["drift"]["detail"]["retrain"] and "already requested" in second["drift"]["decision"]
+    assert len(trained) == 1
+
+
+def forecasts(data, error):
+    idx = data.index[-100:]
+    df = pd.DataFrame({c: data.truth[c].reindex(idx).to_numpy() for c in
+                       ["aqi", "temperature", "humidity", "precipitation", "uv_index", "wind_speed"]})
+    df["temperature"] += error
+    return df.assign(target_time=idx, issued_at=idx, horizon=1, mode="live")
+
+
+def test_model_drift_ratio(data):
+    find = lambda ev: next(e for e in ev if e["subject"] == "temperature")
+    assert not find(model_drift(forecasts(data, 1.0), data, {"temperature": 1.0}))["drifted"]
+    bad = find(model_drift(forecasts(data, 3.0), data, {"temperature": 1.0}))
+    assert bad["drifted"] and abs(bad["value"] - 3) < 0.01
+    few = find(model_drift(forecasts(data, 3.0).tail(10), data, {"temperature": 1.0}))
+    assert not few["drifted"] and few["value"] is None

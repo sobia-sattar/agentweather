@@ -1,0 +1,47 @@
+name: Hourly forecast
+on:
+  schedule:
+    - cron: "12 * * * *"      # off the hour, when GitHub's scheduler is less busy
+  workflow_dispatch:
+permissions: {contents: write, actions: write, issues: write}
+concurrency: {group: agentweather-state, cancel-in-progress: false}
+jobs:
+  hourly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+      AQICN_TOKEN: ${{ secrets.AQICN_TOKEN }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+      HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12", cache: pip}
+      - name: Install
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+          if [ -n "$HOPSWORKS_API_KEY" ]; then pip install -r requirements-hopsworks.txt; fi
+      - name: Restore state
+        run: scripts/state.sh pull
+      - name: Ingest and run the four agents
+        id: run
+        run: |
+          if [ ! -f state/models/champions.json ]; then
+            echo "No models yet: starting the training workflow instead."
+            gh workflow run train.yml
+            exit 0
+          fi
+          python -m agentweather hourly --retrain signal
+      - name: Publish state
+        if: always() && hashFiles('state/ledger.db') != ''
+        run: scripts/state.sh push
+      - name: Retrain because drift was detected
+        if: steps.run.outputs.retrain == 'true'
+        run: gh workflow run train.yml -f reason=drift
+      - name: Report failure
+        if: failure()
+        run: scripts/notify_failure.sh

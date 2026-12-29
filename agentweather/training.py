@@ -1,0 +1,175 @@
+"""Training pipeline.
+
+    train ........ | validation (1 year) | test (1 year) ........ | gate (45 days)
+    fit candidates | pick the winner     | report, never select   | champion vs challenger
+
+1. Every candidate is fitted on `train` only and ranked on `validation`.
+2. The winner's test score is reported. It plays no part in any choice.
+3. The winner is refitted on everything before `gate`: that is the challenger.
+4. Champion and challenger both forecast `gate`, which neither has seen (the champion was
+   trained earlier, so its cutoff is older still). The challenger must win to be promoted.
+"""
+from __future__ import annotations
+
+import logging
+import time
+import warnings
+from datetime import timedelta
+
+import numpy as np
+import pandas as pd
+
+from .config import TARGETS, config, state_dir
+from .drift import calibrate
+from .evaluation import by_horizon, direction_mae, event_scores, score
+from .explain import explain_target
+from .features import HISTORY_HOURS, Dataset
+from .hazards import THRESHOLDS
+from .ledger import Ledger, iso, now_utc
+from .models.base import FAMILIES, candidates, make
+from .registry import ModelRegistry
+from .util import write_json
+
+log = logging.getLogger(__name__)
+INTERVAL = (0.1, 0.9)
+
+
+def splits(index: pd.DatetimeIndex) -> dict[str, tuple[pd.Timestamp, pd.Timestamp]]:
+    """Chronological windows with a purge gap. With short history the windows shrink pro rata."""
+    cfg = config()["training"]
+    start, end = index[0] + timedelta(hours=HISTORY_HOURS), index[-1]
+    hours = (end - start) / timedelta(hours=1)
+    val, test, gate = (cfg[k] * 24 for k in ("validation_days", "test_days", "gate_days"))
+    if val + test + gate > 0.65 * hours:
+        shrink = 0.65 * hours / (val + test + gate)
+        val, test, gate = (int(x * shrink) for x in (val, test, gate))
+    purge = timedelta(hours=cfg["purge_hours"])
+    gate_start = end - timedelta(hours=gate)
+    test_start = gate_start - timedelta(hours=test)
+    val_start = test_start - timedelta(hours=val)
+    return {"train": (start, val_start - purge), "validation": (val_start, test_start - purge),
+            "test": (test_start, gate_start - purge), "gate": (gate_start, end)}
+
+
+def primary(target: str, s: dict) -> float:
+    value = s[TARGETS[target].score]
+    return float("inf") if value is None else value
+
+
+def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, targets=None,
+          include: set[str] | None = None) -> dict:
+    cfg, registry = config()["training"], registry or ModelRegistry()
+    windows = splits(data.index)
+    training_id = f"train-{now_utc():%Y%m%dT%H%M%S}"
+    step, estep = cfg["train_origin_step"], cfg["eval_origin_step"]
+    fit_origins = data.origins(*windows["train"], step)
+    evals = {k: data.origins(*windows[k], estep) for k in ("validation", "test")}
+    gate = data.origins(*windows["gate"], 3)
+    refit_origins = data.origins(windows["train"][0], windows["gate"][0] - timedelta(hours=1), step)
+    report = {"training_id": training_id, "trained_at": iso(now_utc()),
+              "windows": {k: [iso(a), iso(b)] for k, (a, b) in windows.items()},
+              "origins": {"train": len(fit_origins), **{k: len(v) for k, v in evals.items()}, "gate": len(gate)},
+              "targets": {}}
+    test_predictions, explanations = {}, {}
+
+    for target in targets or TARGETS:
+        rows, scores, preds = [], {}, {}
+        truth = {k: data.y(target, o) for k, o in evals.items()}
+        for name in candidates(target):
+            if include and name not in include:
+                continue
+            began = time.perf_counter()
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    model = make(name, target).fit(data, fit_origins)
+                    preds[name] = {k: model.predict(data, o) for k, o in evals.items()}
+            except Exception as exc:          # one broken family must not cost us the run
+                log.exception("%s/%s failed", target, name)
+                report.setdefault("failures", []).append({"target": target, "model": name, "error": str(exc)[:300]})
+                continue
+            scores[name] = {k: {**score(target, truth[k], p), "by_horizon": by_horizon(truth[k], p)}
+                            for k, p in preds[name].items()}
+            seconds = time.perf_counter() - began
+            log.info("%-13s %-18s val=%.4f test=%.4f (%.0fs)", target, name, primary(target, scores[name]["validation"]),
+                     primary(target, scores[name]["test"]), seconds)
+            rows += [dict(training_id=training_id, recorded_at=iso(now_utc()), target=target, model=name, split=k,
+                          **{m: s[m] for m in ("rmse", "mae", "r2", "brier", "n")}) for k, s in scores[name].items()]
+        ledger.insert_many("model_performance", rows)
+
+        winner = min(scores, key=lambda n: primary(target, scores[n]["validation"]))
+        baseline = min((n for n in scores if FAMILIES[n] == "Baseline"),
+                       key=lambda n: primary(target, scores[n]["validation"]))
+        test_predictions[target] = preds[winner]["test"]
+        base_test = primary(target, scores[baseline]["test"])
+        skill = 1 - primary(target, scores[winner]["test"]) / base_test if base_test else None
+        residual = truth["validation"] - preds[winner]["validation"]
+        interval = {"low": np.nanquantile(residual, INTERVAL[0], axis=0).tolist(),
+                    "high": np.nanquantile(residual, INTERVAL[1], axis=0).tolist()}
+        inside = ((truth["test"] >= preds[winner]["test"] + interval["low"])
+                  & (truth["test"] <= preds[winner]["test"] + interval["high"]))[~np.isnan(truth["test"])]
+
+        challenger = make(winner, target).fit(data, refit_origins)
+        decision = _gate(data, gate, target, challenger, registry)
+        ledger.insert("promotions", training_id=training_id, decided_at=iso(now_utc()), target=target,
+                      **{k: decision[k] for k in ("challenger", "champion", "challenger_score", "champion_score",
+                                                  "promoted", "reason")})
+        if decision["promoted"]:
+            registry.register(target, challenger, {
+                "training_id": training_id, "trained_at": iso(now_utc()), "trained_to": iso(windows["gate"][0]),
+                "gate": decision["challenger_metrics"], "test": {k: v for k, v in scores[winner]["test"].items()
+                                                                if k != "by_horizon"},
+                "expected_rmse": scores[winner]["test"]["rmse"],
+                "expected_rmse_by_month": _monthly(data, evals["test"], truth["test"], preds[winner]["test"]), "interval": interval})
+        report["targets"][target] = {
+            "scores": scores, "winner": winner, "family": FAMILIES[winner], "best_baseline": baseline,
+            "test_skill_vs_baseline": skill, "interval_coverage_test": float(inside.mean()), "gate": decision}
+        try:
+            explanations[target] = explain_target(data, target, winner, fit_origins, evals["test"])
+        except Exception as exc:
+            log.exception("explanation for %s failed", target)
+            explanations[target] = {"error": str(exc)[:300]}
+
+    test = evals["test"]
+    if {"wind_u", "wind_v"} <= set(test_predictions):
+        u, v = data.y("wind_u", test), data.y("wind_v", test)
+        report["wind_direction_mae"] = {
+            "model": direction_mae(u, v, test_predictions["wind_u"], test_predictions["wind_v"]),
+            "seasonal_naive": direction_mae(u, v, data.anchor("wind_u", test), data.anchor("wind_v", test))}
+    report["alert_quality"] = {t: event_scores(data.y(t, test), test_predictions[t], limit)
+                               for t, limit in THRESHOLDS.items() if t in test_predictions}
+    report["drift_thresholds"] = calibrate(data)
+    write_json(state_dir() / "training_report.json", report)
+    write_json(state_dir() / "explanations.json", explanations)
+    with ledger.connect() as db:
+        db.execute("UPDATE retrain_requests SET status='done', resolved_at=? WHERE status='open'", (iso(now_utc()),))
+    return report
+
+
+def _monthly(data: Dataset, origins: np.ndarray, y: np.ndarray, p: np.ndarray) -> dict[str, float]:
+    """RMSE by calendar month, pooled with the neighbouring months for stability."""
+    month, error, out = data.index[origins].month.to_numpy(), (y - p) ** 2, {}
+    for m in range(1, 13):
+        near = np.isin(month, [(m - 2) % 12 + 1, m, m % 12 + 1])
+        if near.sum() >= 30 and np.isfinite(error[near]).any():
+            out[str(m)] = float(np.sqrt(np.nanmean(error[near])))
+    return out
+
+
+def _gate(data: Dataset, gate: np.ndarray, target: str, challenger, registry: ModelRegistry) -> dict:
+    cfg, y = config()["training"], data.y(target, gate)
+    new = score(target, y, challenger.predict(data, gate))
+    out = {"challenger": challenger.name, "champion": None, "challenger_score": primary(target, new),
+           "champion_score": None, "challenger_metrics": new, "promoted": True, "reason": "no champion yet"}
+    champion = registry.load(target)
+    if champion is None:
+        return out
+    old = score(target, y, champion.predict(data, gate))
+    out |= {"champion": f"{champion.name} v{registry.meta(target)['version']}", "champion_score": primary(target, old)}
+    if target in ("precipitation", "rain_prob"):
+        wet = int(np.nansum(data.truth["precipitation"].iloc[gate.min():] >= 0.1))
+        if wet < cfg["min_wet_hours_for_rain_gate"]:
+            return out | {"promoted": False, "reason": f"only {wet} wet hours in the gate window: cannot judge"}
+    better = out["challenger_score"] < out["champion_score"] * (1 - cfg["promotion_margin"])
+    return out | {"promoted": bool(better),
+                  "reason": "beats the champion" if better else "does not beat the champion by the margin"}

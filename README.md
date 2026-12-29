@@ -1,0 +1,82 @@
+# AgentWeather
+
+24-hour forecasts of AQI, temperature, precipitation and rain probability, humidity, UV index, and wind speed and direction for Karachi, produced by trained models and run by four LangGraph agents.
+
+## How it works
+
+```
+Open-Meteo (hourly history + recent) ─┐
+OpenWeather (current conditions) ─────┼─> quality checks ─> feature store ─> training ─> model registry
+AQICN (current AQI) ──────────────────┘        (Parquet, mirrored to Hopsworks)              │
+                                                                                             v
+dashboard <── Forecast Ledger (SQLite) <── Forecast ─> Alert ─> Report ─> Drift ─> retrain when needed
+```
+
+| Part | Where |
+| --- | --- |
+| API clients, retries, call log | `agentweather/sources.py`, `http.py` |
+| Validation and causal imputation | `agentweather/quality.py` |
+| Features and feature store | `agentweather/features.py`, `store.py` |
+| Ridge, logistic, random forest, gradient boosting, SARIMAX, LSTM, baselines | `agentweather/models/` |
+| Selection, champion gate, registry | `agentweather/training.py`, `registry.py` |
+| Four agents and the graph | `agentweather/agents/` |
+| Forecast Ledger | `agentweather/ledger.py` |
+| Dashboard | `dashboard/` |
+| Automation | `.github/workflows/` |
+
+Design choices, issues and limits are in [docs/REPORT.md](docs/REPORT.md). Measured results are written to `docs/RESULTS.md` by a command, never by hand.
+
+## Run it on Windows
+
+Double-click `setup_and_run.bat`. It needs Python 3.11 to 3.13. The first run installs packages, downloads about four years of data and trains.
+
+## Run it anywhere
+
+```bash
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env                                   # keys are optional, see below
+python -m agentweather train                           # downloads history on first use
+python -m agentweather replay --days 14                # out-of-sample track record for the Drift Agent
+python -m agentweather hourly                          # ingest, then all four agents
+python -m agentweather results                         # writes docs/RESULTS.md
+streamlit run dashboard/app.py
+```
+
+## Keys
+
+No key is needed for training or forecasting. Put keys in `.env` locally and in **Settings > Secrets and variables > Actions** on GitHub.
+
+| Name | Free account | Without it |
+| --- | --- | --- |
+| `GROQ_API_KEY` | https://console.groq.com | Alerts and reports use fixed templates |
+| `OPENWEATHER_API_KEY` | https://openweathermap.org/api | Current conditions come from Open-Meteo |
+| `AQICN_TOKEN` | https://aqicn.org/data-platform/token/ | Current AQI comes from Open-Meteo |
+| `HOPSWORKS_API_KEY`, `HOPSWORKS_PROJECT` | https://www.hopsworks.ai | Feature store and registry stay local. Also run `pip install -r requirements-hopsworks.txt` |
+
+## Automation
+
+| Workflow | When | What |
+| --- | --- | --- |
+| `hourly.yml` | Every hour | Ingest, features, four agents, publish state |
+| `train.yml` | Daily, and when the Drift Agent asks | Retrain, compare, promote only if better |
+| `ci.yml` | Every push | Tests |
+
+State (data, models, ledger) lives on a `state` branch that always holds one commit. A failed run opens a GitHub issue. After the first push, start **Train models** once from the Actions tab. GitHub pauses schedules on public repositories after 60 days without repository activity.
+
+## Deploy the dashboard
+
+On https://share.streamlit.io choose this repository, main file `dashboard/app.py`, Python 3.12, and add this secret:
+
+```toml
+AGENTWEATHER_REPO = "your-name/agentweather"
+```
+
+## Tests
+
+```bash
+pytest            # unit and integration tests, on synthetic data, no network
+pytest -m live    # real API calls
+```
+
+Weather data by [Open-Meteo](https://open-meteo.com) (CC BY 4.0), with air quality from CAMS.

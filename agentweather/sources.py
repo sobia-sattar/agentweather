@@ -1,0 +1,109 @@
+"""API clients.
+
+Open-Meteo supplies the hourly backbone (history and the last few days) because neither
+OpenWeather's free plan nor AQICN offers free multi-year hourly history. OpenWeather and
+AQICN supply independent station readings of current conditions, stored each hour.
+"""
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+
+from .config import config, secret
+from .http import ApiError, get_json
+from .ledger import Ledger, iso, now_utc
+
+WEATHER = {"temperature_2m": "temperature", "relative_humidity_2m": "humidity", "dew_point_2m": "dew_point",
+           "surface_pressure": "pressure", "cloud_cover": "cloud_cover", "precipitation": "precipitation",
+           "wind_speed_10m": "wind_speed", "wind_direction_10m": "wind_direction", "wind_gusts_10m": "wind_gusts"}
+AIR = {"us_aqi": "aqi", "pm2_5": "pm2_5", "pm10": "pm10", "ozone": "ozone", "nitrogen_dioxide": "no2",
+       "uv_index": "uv_index"}
+RAW_COLUMNS = [*WEATHER.values(), *AIR.values()]
+
+HISTORY_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+RECENT_URL = "https://api.open-meteo.com/v1/forecast"
+AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+
+
+def _hourly(service, url, variables, extra, ledger) -> pd.DataFrame:
+    c = config()["city"]
+    params = {"latitude": c["latitude"], "longitude": c["longitude"], "hourly": ",".join(variables),
+              "timezone": "GMT", **extra}
+    data = get_json(service, url, params, ledger).get("hourly")
+    if not data or "time" not in data:
+        raise ApiError(f"{service} returned no hourly block")
+    missing = [v for v in variables if v not in data]
+    if missing:
+        raise ApiError(f"{service} response lacks {missing}")
+    frame = pd.DataFrame({name: pd.to_numeric(pd.Series(data[v]), errors="coerce").to_numpy(float)
+                          for v, name in variables.items()}, index=pd.to_datetime(data["time"], utc=True))
+    frame.index.name = "time"
+    return frame
+
+
+def fetch_history(start: date, end: date, ledger: Ledger | None = None) -> pd.DataFrame:
+    """Hourly history, requested in half-year chunks."""
+    parts, cursor = [], start
+    while cursor <= end:
+        stop = min(cursor + timedelta(days=182), end)
+        span = {"start_date": cursor.isoformat(), "end_date": stop.isoformat()}
+        weather = _hourly("open-meteo-history", HISTORY_URL, WEATHER, {**span, "wind_speed_unit": "kmh"}, ledger)
+        air = _hourly("open-meteo-air", AIR_URL, AIR, span, ledger)
+        parts.append(weather.join(air, how="outer"))
+        cursor = stop + timedelta(days=1)
+    frame = pd.concat(parts)
+    return frame[~frame.index.duplicated(keep="last")].sort_index()
+
+
+def fetch_recent(past_days: int, ledger: Ledger | None = None) -> pd.DataFrame:
+    """The last few days up to the current hour. Future hours are dropped: they are forecasts."""
+    span = {"past_days": past_days, "forecast_days": 1}
+    weather = _hourly("open-meteo-recent", RECENT_URL, WEATHER, {**span, "wind_speed_unit": "kmh"}, ledger)
+    air = _hourly("open-meteo-air", AIR_URL, AIR, span, ledger)
+    frame = weather.join(air, how="outer").sort_index()
+    return frame[frame.index <= pd.Timestamp(now_utc()).floor("h")]
+
+
+def fetch_openweather(ledger: Ledger | None = None) -> dict | None:
+    key = secret("OPENWEATHER_API_KEY")
+    if not key:
+        return None
+    c = config()["city"]
+    d = get_json("openweather", "https://api.openweathermap.org/data/2.5/weather",
+                 {"lat": c["latitude"], "lon": c["longitude"], "units": "metric", "appid": key}, ledger)
+    wind = d.get("wind", {})
+    return {"observed_at": iso(pd.Timestamp(d["dt"], unit="s", tz="UTC")), "temperature": d["main"]["temp"],
+            "feels_like": d["main"].get("feels_like"), "humidity": d["main"]["humidity"],
+            "pressure": d["main"].get("pressure"), "wind_speed": round(wind.get("speed", 0) * 3.6, 1),
+            "wind_direction": wind.get("deg"), "precipitation": d.get("rain", {}).get("1h", 0.0),
+            "description": d["weather"][0]["description"], "place": d.get("name")}
+
+
+def fetch_aqicn(ledger: Ledger | None = None) -> dict | None:
+    token = secret("AQICN_TOKEN")
+    if not token:
+        return None
+    c = config()["city"]
+    d = get_json("aqicn", f"https://api.waqi.info/feed/geo:{c['latitude']};{c['longitude']}/", {"token": token}, ledger)
+    if d.get("status") != "ok":
+        raise ApiError(f"aqicn status {d.get('status')}: {d.get('data')}")
+    d = d["data"]
+    try:
+        aqi = float(d["aqi"])           # a silent station reports "-"
+    except (TypeError, ValueError):
+        aqi = None
+    return {"observed_at": iso(d["time"]["iso"]), "aqi": aqi, "dominant": d.get("dominentpol"),
+            "place": d.get("city", {}).get("name"),
+            "pollutants": {k: v.get("v") for k, v in d.get("iaqi", {}).items()}}
+
+
+def wind_components(speed, direction):
+    """Meteorological direction (where the wind comes from) to u, v."""
+    rad = np.deg2rad(direction)
+    return -np.asarray(speed) * np.sin(rad), -np.asarray(speed) * np.cos(rad)
+
+
+def wind_direction(u, v):
+    return (np.degrees(np.arctan2(-np.asarray(u), -np.asarray(v))) + 360) % 360

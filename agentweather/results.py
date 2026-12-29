@@ -1,0 +1,57 @@
+"""Writes docs/RESULTS.md from stored results, so no number in it is typed by hand."""
+from __future__ import annotations
+
+from .config import ROOT, TARGETS, config, state_dir
+from .ledger import Ledger, iso, now_utc
+from .util import read_json
+
+
+def _f(v, digits=3):
+    return "n/a" if v is None else f"{v:.{digits}f}"
+
+
+def _table(head: list[str], rows: list[list]) -> str:
+    return "\n".join("| " + " | ".join(map(str, r)) + " |" for r in [head, ["---"] * len(head), *rows]) + "\n"
+
+
+def write_results(ledger: Ledger):
+    rep = read_json(state_dir() / "training_report.json")
+    if not rep:
+        raise SystemExit("No training report. Run: python -m agentweather train")
+    quality = read_json(state_dir() / "data_quality.json", {})
+    out = [f"# Results for {config()['city']['name']}\n",
+           f"Generated {iso(now_utc())} from training run `{rep['training_id']}` by `python -m agentweather results`.\n",
+           "## Data\n", f"{quality.get('rows', 0):,} hours, {quality.get('start')} to {quality.get('end')}. "
+           f"Missing hours: {quality.get('missing_hours')}. Missing values: {quality.get('missing_values') or 'none'}. "
+           f"Out of range: {quality.get('out_of_range') or 'none'}.\n",
+           "## Evaluation windows\n", _table(["Window", "From", "To", "Forecast origins"], [
+               [k, *v, rep["origins"].get(k)] for k, v in rep["windows"].items()]),
+           "## Selected models, test window\n"]
+    out.append(_table(["Metric", "Model", "RMSE", "MAE", "R²", "Brier", "Best baseline", "Gain over baseline", "80% interval holds"], [
+        [TARGETS[t].label, r["winner"], *(_f(r["scores"][r["winner"]]["test"][k]) for k in ("rmse", "mae", "r2", "brier")),
+         r["best_baseline"], "n/a" if r["test_skill_vs_baseline"] is None else f"{r['test_skill_vs_baseline'] * 100:.1f}%",
+         f"{r['interval_coverage_test'] * 100:.0f}%"] for t, r in rep["targets"].items()]))
+    if rep.get("wind_direction_mae"):
+        w = rep["wind_direction_mae"]
+        out.append(f"Wind direction mean absolute error: {_f(w['model'], 1)}° (same hour yesterday: {_f(w['seasonal_naive'], 1)}°).\n")
+    out.append("## All candidates\n")
+    out.append(_table(["Metric", "Model", "Validation RMSE", "Test RMSE", "Test MAE", "Test R²", "Test Brier"], [
+        [TARGETS[t].label, n + (" (selected)" if n == r["winner"] else ""), _f(s["validation"]["rmse"]), *(_f(s["test"][k]) for k in ("rmse", "mae", "r2", "brier"))]
+        for t, r in rep["targets"].items() for n, s in sorted(r["scores"].items(), key=lambda x: x[1]["validation"]["rmse"])]))
+    out.append("## Alert quality, test window\n")
+    out.append(_table(["Metric", "Threshold", "Actual hours", "Hits", "Misses", "False alarms", "Precision", "Recall"], [
+        [TARGETS[t].label, q["threshold"], q["events"], q["hits"], q["misses"], q["false_alarms"], _f(q["precision"], 2), _f(q["recall"], 2)]
+        for t, q in rep["alert_quality"].items()]))
+    q = ledger.query
+    for title, sql in (
+        ("Agent performance", "SELECT agent, COUNT(*) runs, SUM(status='ok') ok, SUM(status='degraded') degraded, SUM(status='failed') failed, "
+                              "ROUND(AVG(latency_ms)/1000,2) avg_seconds FROM agent_runs GROUP BY agent"),
+        ("LLM calls", "SELECT COALESCE(model,'none') model, status, COUNT(*) calls, COALESCE(MAX(error),'') example_problem FROM llm_calls GROUP BY model, status"),
+        ("Service calls", "SELECT service, COUNT(*) calls, SUM(status!='ok') failed FROM api_calls GROUP BY service"),
+        ("Latest drift check", "SELECT kind, subject, ROUND(value,3) value, ROUND(threshold,3) threshold, drifted FROM drift_events WHERE run_id=(SELECT run_id FROM drift_events ORDER BY id DESC LIMIT 1)"),
+        ("Retraining requests", "SELECT requested_at, reason, status FROM retrain_requests ORDER BY id DESC LIMIT 10")):
+        df = q(sql)
+        out += [f"## {title}\n", _table(list(df), df.fillna("n/a").values.tolist()) if len(df) else "None recorded.\n"]
+    path = ROOT / "docs" / "RESULTS.md"
+    path.write_text("\n".join(out), encoding="utf-8")
+    return path
