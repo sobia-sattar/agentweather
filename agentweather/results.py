@@ -30,7 +30,7 @@ def write_results(ledger: Ledger):
     out.append(_table(["Metric", "Model", "RMSE", "MAE", "R²", "Brier", "Best baseline", "Gain over baseline", "80% interval holds"], [
         [TARGETS[t].label, r["winner"], *(_f(r["scores"][r["winner"]]["test"][k]) for k in ("rmse", "mae", "r2", "brier")),
          r["best_baseline"], "n/a" if r["test_skill_vs_baseline"] is None else f"{r['test_skill_vs_baseline'] * 100:.1f}%",
-         f"{r['interval_coverage_test'] * 100:.0f}%"] for t, r in rep["targets"].items()]))
+         "n/a" if t == "rain_prob" else f"{r['interval_coverage_test'] * 100:.0f}%"] for t, r in rep["targets"].items()]))
     if rep.get("wind_direction_mae"):
         w = rep["wind_direction_mae"]
         out.append(f"Wind direction mean absolute error: {_f(w['model'], 1)}° (same hour yesterday: {_f(w['seasonal_naive'], 1)}°).\n")

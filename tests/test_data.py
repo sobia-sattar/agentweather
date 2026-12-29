@@ -85,3 +85,33 @@ def test_store_keeps_old_value_when_new_is_missing(state):
     store.upsert("observations", pd.DataFrame({"a": [1.0, 2, 3]}, index=idx))
     out = store.upsert("observations", pd.DataFrame({"a": [9.0, np.nan]}, index=idx[1:]))
     assert list(out["a"]) == [1, 9, 3]
+
+
+def test_outage_uses_recent_data_but_refuses_stale_data(state, ledger, monkeypatch, raw):
+    from agentweather import pipeline
+
+    def down(*_, **__):
+        raise http.ApiError("down")
+    monkeypatch.setattr(sources, "fetch_recent", down)
+    monkeypatch.setattr(sources, "fetch_history", down)
+    store, now = FeatureStore(), pd.Timestamp.now(tz="UTC").floor("h")
+    recent = raw.iloc[-600:].copy()
+    recent.index = pd.date_range(end=now - pd.Timedelta(hours=3), periods=600, freq="h", name="time")
+    store.upsert("observations", recent)
+    data, _ = pipeline.ingest(store, ledger)
+    assert len(data.index) == 600
+    monkeypatch.setattr(pipeline, "MAX_STALE_HOURS", 1)
+    with pytest.raises(http.ApiError):
+        pipeline.ingest(store, ledger)
+
+
+def test_ingest_extends_history(state, ledger, monkeypatch, raw):
+    from agentweather import pipeline
+    now = pd.Timestamp.now(tz="UTC").floor("h")
+    full = raw.iloc[-600:].copy()
+    full.index = pd.date_range(end=now, periods=600, freq="h", name="time")
+    FeatureStore().upsert("observations", full.iloc[:-30])
+    monkeypatch.setattr(sources, "fetch_recent", lambda days, ledger=None: full.iloc[-24 * days:])
+    data, _ = pipeline.ingest(FeatureStore(), ledger)
+    assert data.index[-1] == now and len(data.index) == 600
+    assert FeatureStore().read("features").index[-1] == now

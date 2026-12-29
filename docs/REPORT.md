@@ -69,6 +69,7 @@ Groq retired the Llama 3.3 70B model that many guides use in August 2026, so the
 | Seasonal change would look like data drift | Same-season reference, with limits calibrated on past fortnights |
 | Smog season errors would look like model drift | Expected error is specific to the time of year |
 | Hourly data commits would bloat the repository | A `state` branch that always holds one commit |
+| A weather API outage stopped the hourly run | Stored data up to 6 hours old is used, older data fails loudly |
 | Newest Hopsworks client does not support pandas 3 | pandas is pinned below 3 |
 
 ## 8. Limits

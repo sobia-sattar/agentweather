@@ -18,6 +18,7 @@ from .store import FeatureStore
 from .util import write_json
 
 log = logging.getLogger(__name__)
+MAX_STALE_HOURS = 6          # beyond this a forecast from stored data would mislead
 
 
 def build_dataset(store: FeatureStore) -> Dataset:
@@ -40,21 +41,36 @@ def backfill(store: FeatureStore, ledger: Ledger, start: str | None = None) -> D
     return data
 
 
+def _refresh(store: FeatureStore, ledger: Ledger, old: pd.DataFrame) -> Dataset:
+    days = config()["data"]["refresh_days"]
+    behind = (pd.Timestamp(now_utc()) - old.index[-1]).days + 2
+    if behind > 90:
+        store.upsert("observations", sources.fetch_history(old.index[-1].date(), now_utc().date() - timedelta(days=2),
+                                                           ledger))
+        recent = days
+    else:
+        recent = max(days, behind)
+    store.upsert("observations", sources.fetch_recent(recent, ledger))
+    data = build_dataset(store)
+    store.upsert("features", data.features.iloc[-24 * max(days, behind):])
+    return data
+
+
 def ingest(store: FeatureStore, ledger: Ledger) -> tuple[Dataset, dict]:
-    """Hourly refresh. Heals outages: it reaches back to the last stored hour."""
+    """Hourly refresh. Reaches back to the last stored hour after an outage. During one, data up to
+    6 hours old is still used; anything older fails loudly."""
     old = store.read("observations")
     if old is None:
         data = backfill(store, ledger)
     else:
-        behind = (pd.Timestamp(now_utc()) - old.index[-1]).days + 2
-        days = max(config()["data"]["refresh_days"], behind)
-        if days > 90:
-            store.upsert("observations", sources.fetch_history(old.index[-1].date(), now_utc().date()
-                                                               - timedelta(days=2), ledger))
-            days = config()["data"]["refresh_days"]
-        store.upsert("observations", sources.fetch_recent(days, ledger))
-        data = build_dataset(store)
-        store.upsert("features", data.features.iloc[-24 * days:])
+        try:
+            data = _refresh(store, ledger, old)
+        except sources.ApiError as exc:
+            age = pd.Timestamp(now_utc()) - old.index[-1]
+            if age > timedelta(hours=MAX_STALE_HOURS):
+                raise
+            log.warning("weather API down, using stored data %s old: %s", age, exc)
+            data = build_dataset(store)
     station = {}
     for name, fetch in (("openweather", sources.fetch_openweather), ("aqicn", sources.fetch_aqicn)):
         try:
