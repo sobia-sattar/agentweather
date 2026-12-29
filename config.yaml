@@ -8,6 +8,8 @@ city:
 
 data:
   history_start: "2022-08-05"   # first days of hourly CAMS global air quality at Open-Meteo
+  breaks:                       # known changes in the source, not in the weather (see docs/REPORT.md)
+    wind_speed: "2024-11-12"    # ECMWF model upgrade: mean wind drops by about a third overnight
   refresh_days: 7               # each hourly run re-reads this many days so late corrections land
 
 training:

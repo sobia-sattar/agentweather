@@ -50,5 +50,5 @@ def make(name: str, target: str) -> Forecaster:
 
 def candidates(target: str) -> list[str]:
     if TARGETS[target].kind == "probability":
-        return ["persistence", "climatology", "logistic", "random_forest", "gradient_boosting", "lstm"]
+        return ["persistence", "seasonal_naive", "climatology", "logistic", "random_forest", "gradient_boosting", "lstm"]
     return ["persistence", "seasonal_naive", "ridge", "random_forest", "gradient_boosting", "sarimax", "lstm"]

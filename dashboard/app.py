@@ -54,7 +54,7 @@ if repo and not (ROOT / "state" / "ledger.db").exists():
 import charts as c                                                     # noqa: E402
 from agentweather.config import TARGETS, config, state_dir             # noqa: E402
 from agentweather.drift import match_actuals                           # noqa: E402
-from agentweather.hazards import HAZARDS, aqi_category                 # noqa: E402
+from agentweather.hazards import AUDIENCES, HAZARDS, aqi_category                 # noqa: E402
 from agentweather.ledger import Ledger                                 # noqa: E402
 from agentweather.util import read_json                                # noqa: E402
 
@@ -143,6 +143,13 @@ def feature_name(raw: str) -> str:
     return (LABEL.get(base, "") + rest).replace("_", " ")
 
 
+def advice(a, audience: str) -> str:
+    """The part of an audience message after the shared first sentence, which the card already shows."""
+    text = getattr(a, f"{audience}_message") or getattr(HAZARDS[a.hazard], audience)
+    lead = a.message.split(". ")[0] + ". "
+    return text.removeprefix(lead)
+
+
 def need_forecast() -> pd.DataFrame:
     fc = latest()
     if fc.empty:
@@ -194,16 +201,16 @@ def today():
     left, right = st.columns([3, 2], gap="large")
     run = fc["run_id"].iloc[0]
     with left:
-        rep = table("SELECT * FROM reports WHERE run_id=?", (run,))
+        rep = table("SELECT * FROM reports ORDER BY issued_at DESC, rowid DESC LIMIT 1")
         st.subheader("Weather report")
         if rep.empty:
-            st.info("The Report Agent has not published a bulletin for this forecast.")
+            st.info("The Weather Report Agent has not published a bulletin yet.")
         else:
             r = rep.iloc[0]
             body = "".join(f"<p>{html.escape(p)}</p>" for p in r.body.split("\n") if p.strip())
             by = "Written from a fixed template because no LLM answer was usable" if r.author == "template" \
-                else f"Written by {r.author} and checked against the forecast"
-            st.html(f'<div class="bulletin"><h3>{html.escape(r.headline)}</h3>{body}<div class="by">{html.escape(by)}</div></div>')
+                else f"Written by {r.author} and its numbers checked against the forecast"
+            st.html(f'<div class="bulletin"><h3>{html.escape(r.headline)}</h3>{body}<div class="by">{html.escape(by)}. Published {when(rep.issued_at).iloc[0]}, renewed daily and after a new alert.</div></div>')
     with right:
         st.subheader("Alerts")
         al = table("SELECT * FROM alerts WHERE run_id=?", (run,))
@@ -211,7 +218,9 @@ def today():
             st.html(f'<div class="alert">{tag("No alerts", "good")}<p>No hazard threshold is crossed in the next 24 hours.</p></div>')
         for a in al.itertuples():
             title = f"{a.severity}: {HAZARDS[a.hazard].label}" + ("" if a.certainty == "likely" else " (possible)")
-            st.html(f'<div class="alert">{tag(title, SEVERITY[a.severity])}<p>{html.escape(a.message)}</p></div>')
+            st.html(f'<div class="alert">{tag(title, SEVERITY[a.severity])}<p>{html.escape(a.message)}</p>'
+                    + "".join(f"<p><b>{AUDIENCES[k]}:</b> {html.escape(advice(a, k))}</p>" for k in ("sensitive", "workers"))
+                    + "</div>")
         st.caption("Automated guidance, not an official warning. For emergencies follow the Pakistan Meteorological "
                    "Department and local authorities.")
 
@@ -262,6 +271,9 @@ def history_page():
         return
     rule = "h" if len(s) < 24 * 21 else "D"
     values = s if rule == "h" else (s.resample("D").sum() if metric == "precipitation" else s.resample("D").mean())
+    if metric in config()["data"].get("breaks", {}):
+        st.caption(f"The source upgraded its weather model on {config()['data']['breaks'][metric]}, which lowered this metric's "
+                   "level. The step is in the data source, not the weather.")
     st.subheader(f"{LABEL[metric]}, {'hourly' if rule == 'h' else 'daily total' if metric == 'precipitation' else 'daily mean'}")
     show(c.lines({LABEL[metric]: (values, c.BLUE)}, unit))
     a, b = st.columns(2, gap="large")
@@ -306,12 +318,13 @@ def models_page():
     for k, r in rep["targets"].items():
         s = r["scores"][r["winner"]]["test"]
         rows.append({"Metric": LABEL[k], "Selected model": MODEL[r["winner"]], "RMSE": s["rmse"], "MAE": s["mae"], "R²": s["r2"],
-                     "Brier": s["brier"], "Better than baseline": None if r["test_skill_vs_baseline"] is None else r["test_skill_vs_baseline"] * 100,
+                     "Brier": s["brier"], "Gain over 24 h ago": None if r.get("test_skill_vs_24h_ago") is None else r["test_skill_vs_24h_ago"] * 100,
+                     "Gain over best baseline": None if r["test_skill_vs_baseline"] is None else r["test_skill_vs_baseline"] * 100,
                      "80% interval holds": r["interval_coverage_test"] * 100 if k != "rain_prob" else None})
     st.subheader("Selected models, scored on the test year")
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
         **{k: st.column_config.NumberColumn(format="%.3f") for k in ("RMSE", "MAE", "R²", "Brier")},
-        **{k: st.column_config.NumberColumn(format="%.0f%%") for k in ("Better than baseline", "80% interval holds")}})
+        **{k: st.column_config.NumberColumn(format="%.0f%%") for k in ("Gain over 24 h ago", "Gain over best baseline", "80% interval holds")}})
     if rep.get("wind_direction_mae"):
         x = rep["wind_direction_mae"]
         st.caption(f"Wind direction: mean error {x['model']:.0f}° against {x['seasonal_naive']:.0f}° for the same hour yesterday "
@@ -395,7 +408,7 @@ def drift_page():
         st.markdown(f"**Latest decision, {when(dec.started_at).iloc[0]}:** {dec.decision.iloc[0]}")
     a, b = st.columns(2, gap="large")
     for col, kind, title, note in ((a, "data", "Data drift", "PSI of the last 14 days against the same season in earlier years. The limit is what ordinary fortnights reach."),
-                                   (b, "model", "Model drift", "Forecast error over the last 7 days divided by the error measured in testing for this time of year. 1.0 means as expected.")):
+                                   (b, "model", "Model drift", "Forecast error over the last 7 days divided by the usual validation error for this time of year. 1.0 means as expected.")):
         with col:
             st.subheader(title)
             st.caption(note)
@@ -421,13 +434,13 @@ def drift_page():
         n = int((part["mode"] == "replay").sum())
         if n:
             st.caption(f"{n} of these {len(part)} hours come from replayed forecasts: issued afterwards for past times, by models that had not seen those times.")
-    h = table("SELECT checked_at, kind, subject, value, threshold FROM drift_events WHERE drifted=1 ORDER BY id DESC LIMIT 200")
+    h = table("SELECT checked_at, kind, subject, value, threshold, action FROM drift_events WHERE drifted=1 ORDER BY id DESC LIMIT 200")
     st.subheader("Drift events")
     if h.empty:
         st.write("No drift has been recorded.")
     else:
         h["checked_at"], h["subject"] = when(h.checked_at), h.subject.map(lambda x: LABEL.get(x, x))
-        h.columns = ["When", "Kind", "Metric", "Value", "Limit"]
+        h.columns = ["When", "Type", "Metric", "Score", "Limit", "Action taken"]
         st.dataframe(h, hide_index=True, width="stretch")
     r = table("SELECT requested_at, reason, status, resolved_at FROM retrain_requests ORDER BY id DESC LIMIT 20")
     if len(r):
@@ -465,16 +478,12 @@ def agents_page():
             with st.expander(f"{r.agent.capitalize()}: {r.decision or r.error}"):
                 st.json(json.loads(r.detail or "{}"))
     with tabs[1]:
-        bad = pd.concat([
-            table("SELECT started_at t, agent||' agent' src, status, COALESCE(error, decision) why FROM agent_runs WHERE status!='ok' ORDER BY id DESC LIMIT 100"),
-            table("SELECT called_at t, 'LLM for '||agent src, status, error why FROM llm_calls WHERE status IN ('error','rejected') ORDER BY id DESC LIMIT 100"),
-            table("SELECT called_at t, service src, status, error why FROM api_calls WHERE status!='ok' ORDER BY id DESC LIMIT 100")])
+        bad = table("SELECT failed_at t, source, name, status, error FROM failure_log ORDER BY id DESC LIMIT 300")
         if bad.empty:
             st.write("Nothing has failed in the logged period.")
         else:
-            bad = bad.sort_values("t", ascending=False)
-            bad["t"] = when(bad.t)
-            bad.columns = ["When", "Source", "Status", "Reason"]
+            bad["t"], bad["source"] = when(bad.t), bad.source.map({"llm": "LLM call", "api": "Service call", "agent": "Agent"})
+            bad.columns = ["When", "Type", "Name", "Status", "Reason"]
             st.dataframe(bad, hide_index=True, width="stretch")
     with tabs[2]:
         calls = table("SELECT * FROM llm_calls ORDER BY id DESC LIMIT 200")

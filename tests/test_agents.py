@@ -73,6 +73,8 @@ def test_failed_forecast_skips_to_drift(ctx, monkeypatch):
     ({"uv_index": 7.9}, []), ({"uv_index": 8}, [("uv_index", "Advisory")]), ({"uv_index": 11}, [("uv_index", "Warning")]),
     ({"wind_speed": 62}, [("wind_speed", "Warning")]), ({"precipitation": 20}, [("precipitation", "Severe")]),
     ({"temperature": 38, "humidity": 60}, [("heat", "Emergency")]),
+    ({"temperature": 5}, [("cold", "Advisory")]), ({"temperature": -1}, [("cold", "Warning")]),
+    ({"humidity": 96}, [("humidity", "Advisory")]), ({"humidity": 11}, [("dry_air", "Warning")]),
 ])
 def test_alert_thresholds(cols, expected):
     assert [(a["hazard"], a["severity"]) for a in detect(frame(**cols))] == expected
@@ -149,6 +151,8 @@ def test_grounded_report_is_published(ctx, monkeypatch):
     monkeypatch.setattr(graph_module, "alert", lambda *_: {"decision": "none"})
     run_id, _ = run_agents(ctx)
     fake_llm(monkeypatch, [template(facts(ctx, run_id))] * 9)
+    with ctx.ledger.connect() as db:
+        db.execute("DELETE FROM reports")                # due again
     second, _ = run_agents(ctx)
     assert ctx.ledger.query("SELECT author FROM reports WHERE run_id=?", (second,)).author[0].startswith("openai/")
 
@@ -159,3 +163,42 @@ def test_daily_budget_stops_requests(ledger, monkeypatch):
     for m in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
         ledger.insert_many("llm_calls", [dict(run_id="r", agent="a", called_at=now, model=m, status="ok")] * 90)
     assert llm.ask(ledger, "r", "a", "s", "u") is None and not seen
+
+
+def test_every_metric_has_a_hazard_rule_and_three_audiences():
+    from agentweather.agents.alert import templates
+    from agentweather.hazards import AUDIENCES
+    worst = frame(aqi=210, temperature=42, humidity=96, precipitation=25, uv_index=12, wind_speed=95)
+    found = detect(worst)
+    assert {a["hazard"] for a in found} == {"aqi", "heat", "humidity", "precipitation", "uv_index", "wind_speed"}
+    for a in found:
+        text = templates(a)
+        assert set(text) == set(AUDIENCES) and len(set(text.values())) == 3
+        assert all(t.startswith(a["severity"]) for t in text.values())
+
+
+def test_alert_llm_must_answer_for_all_audiences(ctx, monkeypatch):
+    from agentweather.agents import alert as alert_module
+    monkeypatch.setattr(alert_module, "detect", lambda f: detect(frame(aqi=160)))
+    a = detect(frame(aqi=160))[0]
+    good = json.dumps({k: "Calm. " + v for k, v in alert_module.templates(a).items()})
+    fake_llm(monkeypatch, ["no json here", good, *["x"] * 9])
+    run_id, _ = run_agents(ctx)
+    row = ctx.ledger.query("SELECT * FROM alerts WHERE run_id=?", (run_id,)).iloc[0]
+    assert row.author.startswith("openai/") and "N95" in row.workers_message and "asthma" in row.sensitive_message
+    assert ctx.ledger.query("SELECT COUNT(*) n FROM failure_log WHERE source='llm' AND name='alert'").n[0] == 1
+
+
+def test_report_is_daily_or_after_a_new_alert(ctx, monkeypatch):
+    from agentweather.agents import alert as alert_module
+    hazards = [frame()]
+    monkeypatch.setattr(alert_module, "detect", lambda f: detect(hazards[0]))
+    published = lambda: run_agents(ctx)[1]["report"]
+    assert "first report" in published()["decision"]
+    assert not published()["detail"]["published"]                       # same day, nothing new
+    hazards[0] = frame(aqi=160)
+    assert "new alert: unhealthy air" in published()["decision"]
+    assert not published()["detail"]["published"]                       # same alert again
+    with ctx.ledger.connect() as db:
+        db.execute("UPDATE reports SET issued_at='2020-01-01T00:00:00Z'")
+    assert "daily report due" in published()["decision"]

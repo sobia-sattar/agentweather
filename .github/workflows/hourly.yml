@@ -30,8 +30,8 @@ jobs:
       - name: Ingest and run the four agents
         id: run
         run: |
-          if [ ! -f state/models/champions.json ]; then
-            echo "No models yet: starting the training workflow instead."
+          if ! python -m agentweather ready; then
+            echo "Models missing or outdated: starting the training workflow instead."
             gh workflow run train.yml
             exit 0
           fi
@@ -42,6 +42,10 @@ jobs:
       - name: Retrain because drift was detected
         if: steps.run.outputs.retrain == 'true'
         run: gh workflow run train.yml -f reason=drift
+      - name: Alert the team about drift
+        if: steps.run.outputs.drift == 'true'
+        env: {MESSAGE: "${{ steps.run.outputs.drift_message }}"}
+        run: scripts/notify.sh "Drift detected" "$MESSAGE"
       - name: Report failure
         if: failure()
-        run: scripts/notify_failure.sh
+        run: scripts/notify.sh "Pipeline failure: $GITHUB_WORKFLOW" "The run failed. See its logs."

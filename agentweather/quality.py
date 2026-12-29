@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 
 import pandas as pd
 
-from .sources import RAW_COLUMNS, wind_components
+from .sources import FUSED_COLUMNS, RAW_COLUMNS, wind_components
 
 LIMITS = {"temperature": (-10, 55), "humidity": (0, 100), "dew_point": (-40, 40), "pressure": (850, 1100),
           "cloud_cover": (0, 100), "precipitation": (0, 200), "wind_speed": (0, 250), "wind_direction": (0, 360),
@@ -41,7 +41,8 @@ def validate(raw: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     if raw.empty:
         raise ValueError("no observations")
     duplicates = int(raw.index.duplicated().sum())
-    df = raw[~raw.index.duplicated(keep="last")].sort_index()[RAW_COLUMNS].astype(float)
+    df = raw[~raw.index.duplicated(keep="last")].sort_index().reindex(columns=[*RAW_COLUMNS, *FUSED_COLUMNS])
+    df = df.astype(float)
     full = pd.date_range(df.index[0], df.index[-1], freq="h", name="time")
     gaps = len(full) - len(df)
     df = df.reindex(full)

@@ -103,6 +103,9 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
         test_predictions[target] = preds[winner]["test"]
         base_test = primary(target, scores[baseline]["test"])
         skill = 1 - primary(target, scores[winner]["test"]) / base_test if base_test else None
+        yesterday = scores.get("seasonal_naive")
+        vs_yesterday = 1 - primary(target, scores[winner]["test"]) / primary(target, yesterday["test"]) \
+            if yesterday and primary(target, yesterday["test"]) else None
         residual = truth["validation"] - preds[winner]["validation"]
         interval = {"low": np.nanquantile(residual, INTERVAL[0], axis=0).tolist(),
                     "high": np.nanquantile(residual, INTERVAL[1], axis=0).tolist()}
@@ -119,11 +122,12 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
                 "training_id": training_id, "trained_at": iso(now_utc()), "trained_to": iso(windows["gate"][0]),
                 "gate": decision["challenger_metrics"], "test": {k: v for k, v in scores[winner]["test"].items()
                                                                 if k != "by_horizon"},
-                "expected_rmse": scores[winner]["test"]["rmse"],
-                "expected_rmse_by_month": _monthly(data, evals["test"], truth["test"], preds[winner]["test"]), "interval": interval})
+                "expected_rmse": scores[winner]["validation"]["rmse"],
+                "expected_rmse_by_month": _monthly(data, evals["validation"], truth["validation"],
+                                                   preds[winner]["validation"]), "interval": interval})
         report["targets"][target] = {
             "scores": scores, "winner": winner, "family": FAMILIES[winner], "best_baseline": baseline,
-            "test_skill_vs_baseline": skill, "interval_coverage_test": float(inside.mean()), "gate": decision}
+            "test_skill_vs_baseline": skill, "test_skill_vs_24h_ago": vs_yesterday, "interval_coverage_test": float(inside.mean()), "gate": decision}
         try:
             explanations[target] = explain_target(data, target, winner, fit_origins, evals["test"])
         except Exception as exc:
@@ -164,7 +168,7 @@ def _gate(data: Dataset, gate: np.ndarray, target: str, challenger, registry: Mo
     cfg, y = config()["training"], data.y(target, gate)
     new = score(target, y, challenger.predict(data, gate))
     out = {"challenger": challenger.name, "champion": None, "challenger_score": primary(target, new),
-           "champion_score": None, "challenger_metrics": new, "promoted": True, "reason": "no champion yet"}
+           "champion_score": None, "challenger_metrics": new, "promoted": True, "reason": "no champion for this feature set yet"}
     champion = registry.load(target)
     if champion is None:
         return out

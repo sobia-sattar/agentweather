@@ -1,4 +1,7 @@
-"""Drift Agent: checks data and live model error, and decides whether to retrain."""
+"""Drift Agent: checks data and live model error, alerts the team and decides whether to retrain.
+
+The team alert is a GitHub issue opened by the hourly workflow from this agent's outcome, plus the
+dashboard's Drift page."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -10,7 +13,7 @@ from .context import Context
 
 
 def expected_error(meta: dict | None, month: int) -> float | None:
-    """Test-year error for this calendar month, so a hard season does not look like drift."""
+    """Validation error for this calendar month, so a hard season does not look like drift."""
     meta = meta or {}
     return (meta.get("expected_rmse_by_month") or {}).get(str(month)) or meta.get("expected_rmse")
 
@@ -27,8 +30,6 @@ def drift(ctx: Context, run_id: str) -> dict:
     past = ctx.ledger.forecasts_since(end - timedelta(days=cfg["model_window_days"]))
     past = past[past["target_time"] <= end]
     events = data_drift(ctx.data) + model_drift(past, ctx.data, expected)
-    ctx.ledger.insert_many("drift_events", [dict(run_id=run_id, checked_at=iso(now_utc()), **e) for e in events])
-
     data_hits = [e["subject"] for e in events if e["kind"] == "data" and e["drifted"]]
     model_hits = [e["subject"] for e in events if e["kind"] == "model" and e["drifted"]]
     reasons = []
@@ -49,7 +50,10 @@ def drift(ctx: Context, run_id: str) -> dict:
         else:
             ctx.ledger.insert("retrain_requests", run_id=run_id, requested_at=iso(now_utc()), reason=note,
                               status="open", resolved_at=None)
+    taken = "retraining requested" if retrain else (f"held: {note.split('; ')[-1]}" if note else "logged, below the retraining rule")
+    ctx.ledger.insert_many("drift_events", [dict(run_id=run_id, checked_at=iso(now_utc()), **e,
+                                                 action=taken if e["drifted"] else "none") for e in events])
     checked = sum(e["value"] is not None for e in events)
     decision = f"Retrain: {note}" if retrain else (f"Hold: {note}" if note else "No action: within limits")
     return {"decision": decision, "detail": {"retrain": retrain, "checked": checked, "data_drift": data_hits,
-                                             "model_drift": model_hits}}
+                                             "model_drift": model_hits, "alert_team": bool(data_hits or model_hits)}}

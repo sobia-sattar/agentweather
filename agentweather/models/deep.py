@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from ..config import HORIZON, TARGETS, config
-from ..features import CORE, calendar
+from ..features import CORE, WIND, calendar
 from .base import Forecaster
 
 LOOKBACK, HIDDEN, EPOCHS, BATCH = 72, 64, 14, 128
@@ -33,7 +33,8 @@ class LSTMForecaster(Forecaster):
         return TARGETS[self.target].kind == "probability"
 
     def _arrays(self, data, origins):
-        channels = np.column_stack([data.inputs[CORE].to_numpy(float), calendar(data.index).to_numpy()])
+        history = data.inputs[CORE].assign(**{c: data.inputs[c] / data.wind_level for c in WIND})
+        channels = np.column_stack([history.to_numpy(float), calendar(data.index).to_numpy()])
         seq = channels[origins[:, None] + np.arange(1 - LOOKBACK, 1)]
         aligned, _ = data.aligned(self.target, origins)
         cal, _ = data.future_calendar(origins)
@@ -50,7 +51,7 @@ class LSTMForecaster(Forecaster):
         seq, ctx = self._arrays(data, origins)
         self.seq_mean, self.seq_std = np.nanmean(seq, (0, 1)), np.nanstd(seq, (0, 1)) + 1e-6
         self.ctx_mean, self.ctx_std = np.nanmean(ctx, (0, 1)), np.nanstd(ctx, (0, 1)) + 1e-6
-        delta = data.y(self.target, origins) - data.anchor(self.target, origins)
+        delta = (data.y(self.target, origins) - data.anchor(self.target, origins)) / data.scale(self.target, origins)
         self.y_mean, self.y_std = (0.0, 1.0) if self.probability else (float(np.nanmean(delta)),
                                                                      float(np.nanstd(delta)) + 1e-6)
         mask = torch.tensor(~np.isnan(delta))
@@ -85,7 +86,7 @@ class LSTMForecaster(Forecaster):
             out = torch.cat([net(s, c) for s, c in zip(seq.split(512), ctx.split(512))]).numpy()
         if self.probability:
             return 1 / (1 + np.exp(-out))
-        return out * self.y_std + self.y_mean + data.anchor(self.target, origins)
+        return (out * self.y_std + self.y_mean) * data.scale(self.target, origins) + data.anchor(self.target, origins)
 
 
 MODELS = {"lstm": LSTMForecaster}

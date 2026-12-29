@@ -7,14 +7,17 @@ because h <= 24. tests/test_features.py proves this by corrupting the future.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 import pandas as pd
 
 from .config import HORIZON, TARGETS, WET_HOUR_MM, config
+from .sources import FUSED_COLUMNS
 
 CORE = ["aqi", "pm2_5", "pm10", "ozone", "temperature", "humidity", "dew_point", "pressure", "cloud_cover",
         "precipitation", "uv_index", "wind_speed", "wind_u", "wind_v"]
+FEATURE_VERSION = 2              # raise when features change: older models are then retired, not misused
 HISTORY_HOURS = 24 * 8          # hours before the first usable origin
 
 
@@ -36,11 +39,23 @@ def calendar(times: pd.DatetimeIndex) -> pd.DataFrame:
     local = times.tz_convert(config()["city"]["timezone"])
     hour, doy = 2 * np.pi * local.hour / 24, 2 * np.pi * local.dayofyear / 365.25
     return pd.DataFrame({"hour_sin": np.sin(hour), "hour_cos": np.cos(hour), "doy_sin": np.sin(doy),
-                         "doy_cos": np.cos(doy), "solar": solar_elevation(times)}, index=times)
+                         "doy_cos": np.cos(doy), "month": local.month, "weekday": local.dayofweek, "solar": solar_elevation(times)}, index=times)
+
+
+WIND = {"wind_speed", "wind_u", "wind_v"}
+
+
+def wind_scale(inputs: pd.DataFrame) -> pd.Series:
+    """Mean wind over the previous 30 days. Wind is modelled relative to this level, because the source's
+    wind level changed when its weather model was upgraded (config: data.breaks)."""
+    level = inputs["wind_speed"].rolling(720, min_periods=96).mean()
+    return level.clip(lower=1.0).fillna(inputs["wind_speed"].expanding().mean().clip(lower=1.0)).fillna(1.0)
 
 
 def origin_features(inputs: pd.DataFrame) -> pd.DataFrame:
     """Backward-looking features for each hour. This is what the feature store holds."""
+    scale = wind_scale(inputs)
+    inputs = inputs.assign(**{c: inputs[c] / scale for c in WIND})
     out = {f"{c}_now": inputs[c] for c in CORE}
     for c in ["aqi", "temperature", "humidity", "wind_speed", "pressure", "precipitation", "uv_index"]:
         s = inputs[c]
@@ -50,6 +65,9 @@ def origin_features(inputs: pd.DataFrame) -> pd.DataFrame:
             out[f"{c}_mean_{window}h"] = s.rolling(window, min_periods=window // 2).mean()
         out[f"{c}_std_24h"] = s.rolling(24, min_periods=12).std()
         out[f"{c}_max_24h"] = s.rolling(24, min_periods=12).max()
+    for c in FUSED_COLUMNS:               # second sources; missing until their keys are set
+        s = inputs[c] if c in inputs else pd.Series(np.nan, index=inputs.index)
+        out[f"{c}_now"], out[f"{c}_mean_24h"] = s, s.rolling(24, min_periods=6).mean()
     out["pressure_change_24h"] = inputs["pressure"].diff(24)
     out["dew_point_depression"] = inputs["temperature"] - inputs["dew_point"]
     out["wet_hours_24h"] = (inputs["precipitation"] >= WET_HOUR_MM).rolling(24, min_periods=12).sum()
@@ -79,6 +97,14 @@ class Dataset:
     @classmethod
     def build(cls, inputs: pd.DataFrame, truth: pd.DataFrame) -> "Dataset":
         return cls(inputs, truth, origin_features(inputs))
+
+    @cached_property
+    def wind_level(self) -> np.ndarray:
+        return wind_scale(self.inputs).to_numpy()
+
+    def scale(self, target: str, origins: np.ndarray) -> np.ndarray:
+        """Unit the target is learned in at each origin: (origins, 1)."""
+        return self.wind_level[origins][:, None] if target in WIND else np.ones((len(origins), 1))
 
     @property
     def index(self) -> pd.DatetimeIndex:
@@ -116,6 +142,8 @@ class Dataset:
         for var in ALIGNED[target]:
             s = self.inputs[var].to_numpy(float)
             days = np.stack([s[pos - 24 * d] for d in range(1, 8)])
+            if var in WIND:
+                days = days / self.wind_level[origins][None, :, None]
             cols += [days[0], days[1], days[6], np.mean(days, axis=0)]
             names += [f"{var}_same_hour_{x}" for x in ("1d_ago", "2d_ago", "7d_ago", "7d_mean")]
         return np.stack(cols, axis=-1), names

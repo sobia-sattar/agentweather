@@ -116,7 +116,7 @@ class FakeHopsworks:
         class Group:
             def insert(self, df, write_options=None):
                 assert {primary_key[0], event_time} <= set(df)
-                box[name] = df
+                box[name] = pd.concat([box[name], df]) if name in box and "logs" in name else df
 
             def read(self):
                 return box[name].copy()
@@ -161,3 +161,68 @@ def test_hopsworks_outage_does_not_stop_the_pipeline(raw, state, monkeypatch):
         raise ConnectionError("offline")
     monkeypatch.setattr(store_module, "hopsworks_project", down)
     assert len(FeatureStore().upsert("observations", raw)) == len(raw)
+
+
+def test_forecasts_and_logs_reach_the_feature_store_once(data, state, monkeypatch, tmp_path):
+    from agentweather.agents import run_agents
+    fake, book = FakeHopsworks(tmp_path / "remote"), Ledger()
+    monkeypatch.setattr(store_module, "hopsworks_project", lambda: fake)
+    run_agents(Context(data, book, ModelRegistry()))
+    store = FeatureStore()
+    assert store.mirror_logs(book) > 24
+    assert len(fake.groups["agentweather_forecasts"]) == 24
+    assert {"agent_runs", "llm_calls", "drift_events", "reports"} <= set(fake.groups["agentweather_logs"].log)
+    assert store.mirror_logs(book) == 0
+
+
+def test_sources_are_fused_into_one_hourly_record(raw, monkeypatch):
+    from agentweather import sources
+    idx = raw.index[-3:]
+    monkeypatch.setenv("OPENWEATHER_API_KEY", "k")
+    reply = {"list": [{"dt": int(t.timestamp()), "components": {"pm2_5": 40.0, "pm10": -9999, "o3": 5, "no2": 6}} for t in idx]}
+    monkeypatch.setattr(sources, "get_json", lambda *a, **k: reply)
+    pollution = sources.fetch_openweather_pollution(idx[0], idx[-1])
+    station = {"openweather": {"observed_at": iso(idx[-1] + pd.Timedelta(minutes=12)), "temperature": 21.5},
+               "aqicn": {"observed_at": iso(idx[-1] - pd.Timedelta(minutes=10)), "aqi": 175}}
+    out = sources.fuse(raw, pollution, station)
+    assert len(out) == len(raw) and list(out["ow_pm2_5"].iloc[-3:]) == [40, 40, 40] and out["ow_pm10"].isna().all()
+    assert out["ow_temperature"].iloc[-1] == 21.5 and out["aqicn_aqi"].iloc[-1] == 175
+    d = Dataset.build(*prepare(out)[:2])
+    assert d.features["ow_pm2_5_now"].iloc[-1] == 40 and d.features["aqicn_aqi_now"].iloc[-1] == 175
+
+
+def test_old_ledgers_are_upgraded(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.execute("CREATE TABLE drift_events(id INTEGER PRIMARY KEY, run_id TEXT)")
+    db.commit()
+    db.close()
+    assert "action" in Ledger(tmp_path / "old.db").query("SELECT * FROM drift_events").columns
+
+
+def test_eda_writes_a_section_per_metric(data, tmp_path, monkeypatch):
+    from agentweather import eda
+    monkeypatch.setattr(eda, "ROOT", tmp_path)
+    text = eda.write_eda(data.truth).read_text(encoding="utf-8")
+    assert all(f"## {TARGETS[m].label}" in text and (tmp_path / "docs/eda" / f"{m}.png").exists() for m in eda.METRICS)
+
+
+def test_models_survive_a_change_in_the_wind_level(raw):
+    """The source halves its wind level between training and testing: ridge must still beat yesterday's value."""
+    df = raw.copy()
+    cut = int(len(df) * 0.6)
+    df.iloc[cut:, df.columns.get_indexer(["wind_speed", "wind_gusts"])] *= 0.5
+    d = Dataset.build(*prepare(df)[:2])
+    fit, test = d.origins(None, d.index[cut - 1], 7), d.origins(d.index[cut + 800], None, 11)
+    y = d.y("wind_speed", test)
+    err = {n: np.sqrt(np.nanmean((make(n, "wind_speed").fit(d, fit).predict(d, test) - y) ** 2))
+           for n in ("ridge", "seasonal_naive")}
+    assert err["ridge"] < err["seasonal_naive"]
+
+
+def test_model_from_an_older_feature_set_is_retired_not_misused(data, state, monkeypatch):
+    registry = ModelRegistry()
+    registry.register("temperature", make("ridge", "temperature").fit(data, data.origins(step=80)), {"trained_to": "x"})
+    assert registry.usable("temperature")
+    monkeypatch.setattr(registry_module, "FEATURE_VERSION", 99)
+    assert registry.load("temperature") is None and (state / "models/temperature/v1/model.joblib").exists()

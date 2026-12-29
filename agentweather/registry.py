@@ -9,6 +9,7 @@ from pathlib import Path
 import joblib
 
 from .config import state_dir
+from .features import FEATURE_VERSION
 from .store import hopsworks_project
 
 log = logging.getLogger(__name__)
@@ -35,7 +36,14 @@ class ModelRegistry:
         if target not in self.champions():
             self._pull(target)
         version = self.champions().get(target)
-        return joblib.load(self.dir / target / f"v{version}" / "model.joblib") if version else None
+        if not version or not self.usable(target):
+            return None
+        return joblib.load(self.dir / target / f"v{version}" / "model.joblib")
+
+    def usable(self, target: str) -> bool:
+        """False without a champion, or when it was trained on an older feature set."""
+        meta = self.meta(target)
+        return bool(meta) and meta.get("feature_version") == FEATURE_VERSION
 
     def _versions(self, target: str) -> list[int]:
         return sorted(int(p.name[1:]) for p in (self.dir / target).glob("v*"))
@@ -46,7 +54,7 @@ class ModelRegistry:
         path = self.dir / target / f"v{version}"
         path.mkdir(parents=True)
         joblib.dump(model, path / "model.joblib", compress=3)
-        meta = {**meta, "target": target, "version": version, "model": model.name, "family": model.family}
+        meta = {**meta, "feature_version": FEATURE_VERSION, "target": target, "version": version, "model": model.name, "family": model.family}
         (path / "meta.json").write_text(json.dumps(meta, indent=1))
         self._point(target, version)
         for old in self._versions(target)[:-KEEP_VERSIONS]:

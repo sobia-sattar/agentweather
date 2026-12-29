@@ -20,7 +20,7 @@ def forecast(ctx: Context, run_id: str) -> dict:
         try:
             model = ctx.registry.load(target)
             if model is None:
-                raise LookupError("no champion registered")
+                raise LookupError("no champion for the current feature set")
             prediction, meta = model.predict(data, origin)[0], ctx.registry.meta(target)
             if not np.isfinite(prediction).all():
                 raise ValueError("non-finite forecast")

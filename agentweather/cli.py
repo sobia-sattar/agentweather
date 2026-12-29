@@ -1,4 +1,4 @@
-"""python -m agentweather <backfill | train | hourly | replay | results | status>"""
+"""python -m agentweather <backfill | train | hourly | replay | results | eda | ready | status>"""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ import os
 
 from .agents.context import Context
 from .agents.graph import run_agents
-from .config import state_dir
+from .config import TARGETS, state_dir
 from .ledger import Ledger
 from .pipeline import backfill, build_dataset, ingest, replay
 from .registry import ModelRegistry
@@ -30,6 +30,8 @@ def main(argv=None) -> None:
     r = sub.add_parser("replay", help="issue out-of-sample forecasts for recent days")
     r.add_argument("--days", type=int, default=14)
     sub.add_parser("results", help="write docs/RESULTS.md from stored results")
+    sub.add_parser("eda", help="write docs/EDA.md and its figures")
+    sub.add_parser("ready", help="exit 0 when every target has a usable model")
     sub.add_parser("status", help="show the latest run")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=[
@@ -57,6 +59,7 @@ def run(args) -> None:
             ledger.finish_run(run_id, "failed", {"error": str(exc)[:300]})
             raise
         ledger.finish_run(run_id, "ok", {"training_id": result["training_id"]})
+        store.mirror_logs(ledger)
         for name, r in result["targets"].items():
             print(f"{name:14} {r['winner']:18} promoted={r['gate']['promoted']} ({r['gate']['reason']})")
     elif args.command == "hourly":
@@ -67,15 +70,25 @@ def run(args) -> None:
             return {"training_id": train(data, ledger, registry)["training_id"]}
         run_id, outcomes = run_agents(Context(data, ledger, registry, station),
                                       retrain if args.retrain == "local" else None)
+        store.mirror_logs(ledger)
         ledger.prune()
         print(json.dumps({"run_id": run_id, **{k: [v["status"], v["decision"]] for k, v in outcomes.items()}}, indent=1))
         if os.getenv("GITHUB_OUTPUT"):
             wants = outcomes["drift"]["detail"].get("retrain", False)
+            team = outcomes["drift"]["detail"].get("alert_team", False)
             with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-                f.write(f"retrain={'true' if wants else 'false'}\n")
+                f.write(f"retrain={'true' if wants else 'false'}\ndrift={'true' if team else 'false'}\n"
+                        f"drift_message={(outcomes['drift']['decision'] or '').splitlines()[0]}\n")
         failed = [k for k, v in outcomes.items() if v["status"] == "failed"]
         if failed:
             raise SystemExit(f"Agents failed: {', '.join(failed)}")
+    elif args.command == "ready":
+        missing = [t for t in TARGETS if not registry.usable(t)]
+        print(f"No usable model for: {', '.join(missing)}" if missing else "All models ready")
+        raise SystemExit(1 if missing else 0)
+    elif args.command == "eda":
+        from .eda import write_eda
+        print(write_eda(build_dataset(store).truth))
     elif args.command == "results":
         from .results import write_results
         print(write_results(ledger))

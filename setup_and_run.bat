@@ -20,16 +20,16 @@ echo [%time%] python: %PY% >> "%LOG%"
 
 :have_venv
 set "VPY=.venv\Scripts\python.exe"
-if exist .venv\ready goto installed
+fc /b requirements.txt .venv\ready >nul 2>nul && goto installed
 echo Installing packages. This downloads about 1 GB on first use.
 %VPY% -m pip install --upgrade pip --log state\pip.log || goto failed
 %VPY% -m pip install -r requirements.txt --log state\pip.log || goto failed
-echo ok> .venv\ready
+copy /y requirements.txt .venv\ready >nul
 echo [%time%] packages installed >> "%LOG%"
 
 :installed
 if not exist .env copy .env.example .env >nul
-if exist state\models\champions.json goto trained
+%VPY% -m agentweather ready >nul 2>nul && goto trained
 echo Downloading history and training. This can take 15 to 40 minutes.
 %VPY% -m agentweather train || goto failed
 echo [%time%] trained >> "%LOG%"
@@ -39,6 +39,7 @@ echo [%time%] replayed >> "%LOG%"
 :trained
 %VPY% -m agentweather hourly
 echo [%time%] agents finished with code %errorlevel% >> "%LOG%"
+%VPY% -m agentweather eda || goto failed
 %VPY% -m agentweather results || goto failed
 echo [%time%] results written, opening dashboard >> "%LOG%"
 echo.

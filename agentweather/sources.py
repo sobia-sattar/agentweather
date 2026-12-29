@@ -99,6 +99,47 @@ def fetch_aqicn(ledger: Ledger | None = None) -> dict | None:
             "pollutants": {k: v.get("v") for k, v in d.get("iaqi", {}).items()}}
 
 
+OW_POLLUTION = {"pm2_5": "ow_pm2_5", "pm10": "ow_pm10", "o3": "ow_ozone", "no2": "ow_no2"}
+STATION = {"openweather": {"temperature": "ow_temperature", "humidity": "ow_humidity", "wind_speed": "ow_wind_speed",
+                           "precipitation": "ow_precipitation"}, "aqicn": {"aqi": "aqicn_aqi"}}
+FUSED_COLUMNS = [*OW_POLLUTION.values(), *STATION["openweather"].values(), *STATION["aqicn"].values()]
+
+
+def fetch_openweather_pollution(start: pd.Timestamp, end: pd.Timestamp, ledger: Ledger | None = None) -> pd.DataFrame:
+    """Hourly pollutant history from OpenWeather (free, from November 2020). Empty without a key."""
+    key, rows = secret("OPENWEATHER_API_KEY"), []
+    if not key:
+        return pd.DataFrame(columns=list(OW_POLLUTION.values()))
+    c, cursor = config()["city"], start
+    while cursor < end:
+        stop = min(cursor + timedelta(days=180), end)
+        rows += get_json("openweather-air", "https://api.openweathermap.org/data/2.5/air_pollution/history",
+                         {"lat": c["latitude"], "lon": c["longitude"], "start": int(cursor.timestamp()),
+                          "end": int(stop.timestamp()), "appid": key}, ledger).get("list", [])
+        cursor = stop
+    frame = pd.DataFrame([{name: r["components"].get(k) for k, name in OW_POLLUTION.items()} for r in rows],
+                         index=pd.to_datetime([r["dt"] for r in rows], unit="s", utc=True), dtype=float)
+    frame = frame.where(frame >= 0)                      # OpenWeather marks gaps with -9999
+    frame.index = frame.index.floor("h")
+    return frame[~frame.index.duplicated(keep="last")]
+
+
+def fuse(base: pd.DataFrame, pollution: pd.DataFrame, station: dict) -> pd.DataFrame:
+    """One record per hour. Open-Meteo defines the main columns; OpenWeather and AQICN are kept as
+    separate columns, so a bias between sources stays visible to the models instead of being averaged away."""
+    out = base.join(pollution.reindex(columns=list(OW_POLLUTION.values())), how="left")
+    out = out.reindex(columns=[*base.columns, *(c for c in FUSED_COLUMNS if c not in base)])
+    for source, reading in station.items():
+        hour = pd.Timestamp(reading["observed_at"]).round("h")
+        if hour not in out.index:
+            hour = pd.Timestamp(reading["observed_at"]).floor("h")
+        if hour in out.index:
+            for key, col in STATION[source].items():
+                if reading.get(key) is not None:
+                    out.loc[hour, col] = float(reading[key])
+    return out
+
+
 def wind_components(speed, direction):
     """Meteorological direction (where the wind comes from) to u, v."""
     rad = np.deg2rad(direction)

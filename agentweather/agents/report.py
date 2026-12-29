@@ -1,17 +1,21 @@
-"""Weather Report Agent: a news-style bulletin, checked against the forecast before it is stored."""
+"""Weather Report Agent: a news-style bulletin, checked against the forecast before it is stored.
+
+It publishes once a day and again whenever a new alert appears."""
 from __future__ import annotations
 
 import json
 import re
 
 import numpy as np
+import pandas as pd
 
 from ..config import config
-from ..hazards import aqi_category
+from ..hazards import HAZARDS, aqi_category
 from ..ledger import iso, now_utc
 from ..llm import ask, ungrounded_numbers
 from .context import Context, clock, local
 
+REPORT_EVERY_HOURS = 24
 SYSTEM = """You are the weather editor of a respected newspaper. Write a bulletin for the next 24 hours from the JSON
 facts only. First line: a headline of at most 12 words, without markup. Then a blank line, then three short
 paragraphs in plain prose: the overall picture; air quality, humidity, UV and wind; rain and practical advice.
@@ -81,7 +85,24 @@ def template(x: dict) -> str:
     return f"{head}\n\n{p1}\n\n{p2}\n\n{p3}"
 
 
+def reason_to_publish(ctx: Context, run_id: str) -> str | None:
+    last = ctx.ledger.query("SELECT run_id, issued_at FROM reports ORDER BY issued_at DESC, rowid DESC LIMIT 1")
+    if last.empty:
+        return "first report"
+    if pd.Timestamp(last.issued_at[0]) <= pd.Timestamp(now_utc()) - pd.Timedelta(hours=REPORT_EVERY_HOURS):
+        return "daily report due"
+    kinds = lambda r: set(ctx.ledger.query("SELECT hazard, severity, certainty FROM alerts WHERE run_id=?", (r,))
+                          .itertuples(index=False, name=None))
+    new = kinds(run_id) - kinds(last.run_id[0])
+    return f"new alert: {', '.join(sorted(HAZARDS[h].label.lower() for h, _, _ in new))}" if new else None
+
+
 def report(ctx: Context, run_id: str) -> dict:
+    if ctx.ledger.forecast(run_id).empty:
+        raise LookupError("no forecast in the ledger for this run")
+    reason = reason_to_publish(ctx, run_id)
+    if reason is None:
+        return {"decision": "Kept the current report: published within a day and no new alert", "detail": {"published": False}}
     x = facts(ctx, run_id)
     source = json.dumps(x, ensure_ascii=False)
 
@@ -97,5 +118,5 @@ def report(ctx: Context, run_id: str) -> dict:
     head, _, body = text.partition("\n")
     ctx.ledger.insert("reports", run_id=run_id, issued_at=iso(now_utc()), headline=head.strip(" #*"),
                       body=body.strip(), author=author)
-    return {"decision": f"Published bulletin written by {author}", "detail": {"headline": head.strip(" #*"),
+    return {"decision": f"Published ({reason}), written by {author}", "detail": {"published": True, "headline": head.strip(" #*"),
                                                                              "words": len(body.split())}}

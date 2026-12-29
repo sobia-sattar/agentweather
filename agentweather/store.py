@@ -11,8 +11,12 @@ from functools import lru_cache
 import pandas as pd
 
 from .config import config, secret, state_dir
+from .util import read_json, write_json
 
 log = logging.getLogger(__name__)
+LOG_TABLES = {"forecasts": "issued_at", "agent_runs": "started_at", "llm_calls": "called_at", "failure_log": "failed_at",
+              "alerts": "issued_at", "reports": "issued_at", "drift_events": "checked_at",
+              "retrain_requests": "requested_at", "promotions": "decided_at", "model_performance": "recorded_at"}
 FEATURE_GROUPS = {"observations": "Hourly raw observations", "features": "Engineered features, one row per hour"}
 
 
@@ -63,6 +67,46 @@ class FeatureStore:
         tmp.replace(self._path(name))
         self._mirror(name, new)
         return merged
+
+    def mirror_logs(self, ledger) -> int:
+        """Copy new forecasts and log rows to Hopsworks. One group for forecasts, one for all logs, because
+        the free plan runs a job per group. Progress is remembered, so an outage only delays the copy."""
+        try:
+            project = hopsworks_project()
+            if project is None:
+                return 0
+            mark_file, sent = state_dir() / "hopsworks_sync.json", 0
+            marks = read_json(mark_file, {})
+            logs = []
+            for table, when in LOG_TABLES.items():
+                df = ledger.query(f"SELECT rowid AS row_no, * FROM {table} WHERE rowid>? ORDER BY rowid LIMIT 5000",
+                                  (marks.get(table, 0),))
+                if df.empty:
+                    continue
+                marks[table], sent = int(df.row_no.max()), sent + len(df)
+                times = pd.to_datetime(df[when], utc=True)
+                ids = table + "-" + df.row_no.astype(str)
+                if table == "forecasts":
+                    self._log_group(project, "forecasts", "Forecast Ledger: every forecast issued").insert(
+                        df.drop(columns=["row_no", when]).assign(log_id=ids, event_time=times),
+                        write_options={"wait_for_job": False})
+                else:
+                    logs.append(pd.DataFrame({"log_id": ids, "event_time": times, "log": table,
+                                              "payload": [r.to_json() for _, r in df.iterrows()]}))
+            if logs:
+                self._log_group(project, "logs", "Agent, LLM, failure, drift, alert and report logs").insert(
+                    pd.concat(logs, ignore_index=True), write_options={"wait_for_job": False})
+            write_json(mark_file, marks)
+            return sent
+        except Exception as exc:
+            log.warning("Hopsworks log copy failed, will retry next run: %s", exc)
+            return 0
+
+    @staticmethod
+    def _log_group(project, name, description):
+        return project.get_feature_store().get_or_create_feature_group(
+            name=f"agentweather_{name}", version=1, description=description, primary_key=["log_id"],
+            event_time="event_time", online_enabled=False)
 
     # -- Hopsworks ---------------------------------------------------------
     def _group(self, name: str, frame: pd.DataFrame | None = None):

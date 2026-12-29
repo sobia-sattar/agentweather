@@ -36,12 +36,29 @@ def backfill(store: FeatureStore, ledger: Ledger, start: str | None = None) -> D
     history = sources.fetch_history(first, now_utc().date() - timedelta(days=2), ledger)
     store.upsert("observations", history)
     store.upsert("observations", sources.fetch_recent(config()["data"]["refresh_days"], ledger))
+    _fuse(store, ledger, {})
     data = build_dataset(store)
     store.upsert("features", data.features)
     return data
 
 
-def _refresh(store: FeatureStore, ledger: Ledger, old: pd.DataFrame) -> Dataset:
+def _fuse(store: FeatureStore, ledger: Ledger, station: dict) -> None:
+    """Align OpenWeather and AQICN to the hourly records. Backfills OpenWeather history the first time."""
+    base = store.read("observations")
+    pollution = pd.DataFrame()
+    try:
+        known = base["ow_pm2_5"].last_valid_index() if "ow_pm2_5" in base else None
+        since = base.index[0] if known is None else known - timedelta(days=2)
+        pollution = sources.fetch_openweather_pollution(since, base.index[-1] + timedelta(hours=1), ledger)
+    except Exception as exc:              # second sources never block the forecast
+        log.warning("OpenWeather pollution unavailable: %s", exc)
+    if len(pollution) or station:
+        start = pollution.index.min() if len(pollution) else base.index[-48]
+        part = base.loc[start:].drop(columns=sources.FUSED_COLUMNS, errors="ignore")
+        store.upsert("observations", sources.fuse(part, pollution, station))
+
+
+def _refresh(store: FeatureStore, ledger: Ledger, old: pd.DataFrame) -> tuple[Dataset, dict]:
     days = config()["data"]["refresh_days"]
     behind = (pd.Timestamp(now_utc()) - old.index[-1]).days + 2
     if behind > 90:
@@ -51,9 +68,25 @@ def _refresh(store: FeatureStore, ledger: Ledger, old: pd.DataFrame) -> Dataset:
     else:
         recent = max(days, behind)
     store.upsert("observations", sources.fetch_recent(recent, ledger))
+    station = _station(ledger)
+    _fuse(store, ledger, station)
     data = build_dataset(store)
     store.upsert("features", data.features.iloc[-24 * max(days, behind):])
-    return data
+    return data, station
+
+
+def _station(ledger: Ledger) -> dict:
+    station = {}
+    for name, fetch in (("openweather", sources.fetch_openweather), ("aqicn", sources.fetch_aqicn)):
+        try:
+            reading = fetch(ledger)
+        except Exception as exc:
+            log.warning("%s unavailable: %s", name, exc)
+            continue
+        if reading:
+            station[name] = reading
+            ledger.insert("station_observations", observed_at=reading["observed_at"], source=name, payload=reading)
+    return station
 
 
 def ingest(store: FeatureStore, ledger: Ledger) -> tuple[Dataset, dict]:
@@ -61,26 +94,16 @@ def ingest(store: FeatureStore, ledger: Ledger) -> tuple[Dataset, dict]:
     6 hours old is still used; anything older fails loudly."""
     old = store.read("observations")
     if old is None:
-        data = backfill(store, ledger)
+        data, station = backfill(store, ledger), _station(ledger)
     else:
         try:
-            data = _refresh(store, ledger, old)
+            data, station = _refresh(store, ledger, old)
         except sources.ApiError as exc:
             age = pd.Timestamp(now_utc()) - old.index[-1]
             if age > timedelta(hours=MAX_STALE_HOURS):
                 raise
             log.warning("weather API down, using stored data %s old: %s", age, exc)
-            data = build_dataset(store)
-    station = {}
-    for name, fetch in (("openweather", sources.fetch_openweather), ("aqicn", sources.fetch_aqicn)):
-        try:
-            reading = fetch(ledger)
-        except Exception as exc:          # a second opinion only: never blocks the forecast
-            log.warning("%s unavailable: %s", name, exc)
-            continue
-        if reading:
-            station[name] = reading
-            ledger.insert("station_observations", observed_at=reading["observed_at"], source=name, payload=reading)
+            data, station = build_dataset(store), {}
     return data, station
 
 

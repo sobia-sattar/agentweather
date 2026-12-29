@@ -36,12 +36,13 @@ CREATE TABLE IF NOT EXISTS api_calls(
   http_status INTEGER, latency_ms REAL, error TEXT);
 CREATE TABLE IF NOT EXISTS alerts(
   id INTEGER PRIMARY KEY, run_id TEXT, issued_at TEXT, hazard TEXT, severity TEXT, certainty TEXT,
-  start_time TEXT, end_time TEXT, peak REAL, message TEXT, author TEXT);
+  start_time TEXT, end_time TEXT, peak REAL, message TEXT, author TEXT,
+  sensitive_message TEXT, workers_message TEXT);
 CREATE TABLE IF NOT EXISTS reports(
   run_id TEXT PRIMARY KEY, issued_at TEXT, headline TEXT, body TEXT, author TEXT);
 CREATE TABLE IF NOT EXISTS drift_events(
   id INTEGER PRIMARY KEY, run_id TEXT, checked_at TEXT, kind TEXT, subject TEXT, value REAL, threshold REAL,
-  drifted INTEGER, detail TEXT);
+  drifted INTEGER, detail TEXT, action TEXT);
 CREATE TABLE IF NOT EXISTS retrain_requests(
   id INTEGER PRIMARY KEY, run_id TEXT, requested_at TEXT, reason TEXT, status TEXT, resolved_at TEXT);
 CREATE TABLE IF NOT EXISTS model_performance(
@@ -50,9 +51,16 @@ CREATE TABLE IF NOT EXISTS model_performance(
 CREATE TABLE IF NOT EXISTS promotions(
   id INTEGER PRIMARY KEY, training_id TEXT, decided_at TEXT, target TEXT, challenger TEXT, champion TEXT,
   challenger_score REAL, champion_score REAL, promoted INTEGER, reason TEXT);
+CREATE TABLE IF NOT EXISTS failure_log(
+  id INTEGER PRIMARY KEY, failed_at TEXT, source TEXT, name TEXT, run_id TEXT, status TEXT, error TEXT);
 CREATE TABLE IF NOT EXISTS station_observations(
   observed_at TEXT, source TEXT, payload TEXT, PRIMARY KEY(observed_at, source));
 """
+
+ADDED_COLUMNS = [("drift_events", "action"), ("alerts", "sensitive_message"), ("alerts", "workers_message")]
+# Failed calls in these tables are copied to failure_log: table -> (source, name column, time column).
+FAILURES = {"agent_runs": ("agent", "agent", "started_at"), "llm_calls": ("llm", "agent", "called_at"),
+            "api_calls": ("api", "service", "called_at")}
 
 FORECAST_COLUMNS = ["aqi", "temperature", "humidity", "precipitation", "uv_index", "wind_speed",
                     "wind_direction", "rain_prob"]
@@ -73,6 +81,9 @@ class Ledger:
         self.path = Path(path) if path else state_dir() / "ledger.db"
         with self.connect() as db:
             db.executescript(SCHEMA)
+            for table, column in ADDED_COLUMNS:          # upgrade ledgers made by earlier versions
+                if column not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
     @contextmanager
     def connect(self):
@@ -93,6 +104,12 @@ class Ledger:
         sql = f"INSERT OR REPLACE INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})"
         with self.connect() as db:
             db.executemany(sql, [[_plain(r[c]) for c in cols] for r in rows])
+        if table in FAILURES:
+            source, name, when = FAILURES[table]
+            self.insert_many("failure_log", [
+                dict(failed_at=r[when], source=source, name=r[name], run_id=r.get("run_id"), status=r["status"],
+                     error=r.get("error") or r.get("decision"))
+                for r in rows if r.get("status") in ("error", "rejected", "failed", "degraded")])
 
     def query(self, sql: str, params: tuple = ()) -> pd.DataFrame:
         with self.connect() as db:
@@ -139,11 +156,9 @@ class Ledger:
         with self.connect() as db:
             db.execute("DELETE FROM forecasts WHERE target_time<?", (old_fc,))
             for table, col in [("llm_calls", "called_at"), ("api_calls", "called_at"), ("agent_runs", "started_at"),
-                               ("station_observations", "observed_at")]:
+                               ("station_observations", "observed_at"), ("failure_log", "failed_at")]:
                 db.execute(f"DELETE FROM {table} WHERE {col}<?", (old_log,))
-        db = sqlite3.connect(self.path)
-        db.execute("VACUUM")
-        db.close()
+        # No VACUUM: it renumbers rowids, and store.mirror_logs tracks its progress by rowid.
 
 
 def _plain(v):

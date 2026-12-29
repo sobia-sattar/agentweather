@@ -35,9 +35,12 @@ def psi(reference: np.ndarray, current: np.ndarray, bins: int = 10) -> float:
 def seasonal_reference(series: pd.Series, end: pd.Timestamp) -> np.ndarray:
     """Values within +-30 days of the same date in every earlier year."""
     half, parts = timedelta(days=config()["drift"]["reference_half_width_days"]), []
+    known_break = config()["data"].get("breaks", {}).get(series.name)
+    if known_break:                       # older values are on a different scale
+        series = series[pd.Timestamp(known_break, tz="UTC"):]
     for years in range(1, 10):
         centre = end - pd.DateOffset(years=years)
-        if centre + half < series.index[0]:
+        if series.empty or centre + half < series.index[0]:
             break
         parts.append(series[centre - half:centre + half].to_numpy())
     return np.concatenate(parts) if parts else np.array([])

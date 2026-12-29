@@ -27,8 +27,7 @@ class Tabular(Forecaster):
 
     def fit(self, data, origins):
         cube, self.feature_names = data.tensor(self.target, origins)
-        y = data.y(self.target, origins)
-        delta = y - data.anchor(self.target, origins)
+        delta = (data.y(self.target, origins) - data.anchor(self.target, origins)) / data.scale(self.target, origins)
         ok = ~np.isnan(delta)
         self.model = self.estimator()
         self.model.fit(cube[ok], delta[ok].astype(int) if self.probability else delta[ok])
@@ -39,7 +38,8 @@ class Tabular(Forecaster):
         flat = cube.reshape(-1, cube.shape[-1])
         if self.probability:
             return self.model.predict_proba(flat)[:, 1].reshape(len(origins), HORIZON)
-        return self.model.predict(flat).reshape(len(origins), HORIZON) + data.anchor(self.target, origins)
+        delta = self.model.predict(flat).reshape(len(origins), HORIZON)
+        return delta * data.scale(self.target, origins) + data.anchor(self.target, origins)
 
 
 class GradientBoosting(Tabular):
@@ -67,7 +67,7 @@ class PerHorizonLinear(Tabular):
 
     def fit(self, data, origins):
         cube, self.feature_names = data.tensor(self.target, origins)
-        delta = data.y(self.target, origins) - data.anchor(self.target, origins)
+        delta = (data.y(self.target, origins) - data.anchor(self.target, origins)) / data.scale(self.target, origins)
         self.models = []
         for h in range(HORIZON):
             ok = ~np.isnan(delta[:, h])
@@ -80,7 +80,7 @@ class PerHorizonLinear(Tabular):
         if self.probability:
             return np.stack([m.predict_proba(cube[:, h])[:, 1] for h, m in enumerate(self.models)], axis=1)
         delta = np.stack([m.predict(cube[:, h]) for h, m in enumerate(self.models)], axis=1)
-        return delta + data.anchor(self.target, origins)
+        return delta * data.scale(self.target, origins) + data.anchor(self.target, origins)
 
 
 class RidgeModel(PerHorizonLinear):

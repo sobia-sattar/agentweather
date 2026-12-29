@@ -27,9 +27,10 @@ def write_results(ledger: Ledger):
            "## Evaluation windows\n", _table(["Window", "From", "To", "Forecast origins"], [
                [k, *v, rep["origins"].get(k)] for k, v in rep["windows"].items()]),
            "## Selected models, test window\n"]
-    out.append(_table(["Metric", "Model", "RMSE", "MAE", "R²", "Brier", "Best baseline", "Gain over baseline", "80% interval holds"], [
+    out.append(_table(["Metric", "Model", "RMSE", "MAE", "R²", "Brier", "Best baseline", "Gain over best baseline", "Gain over 24 h ago", "80% interval holds"], [
         [TARGETS[t].label, r["winner"], *(_f(r["scores"][r["winner"]]["test"][k]) for k in ("rmse", "mae", "r2", "brier")),
          r["best_baseline"], "n/a" if r["test_skill_vs_baseline"] is None else f"{r['test_skill_vs_baseline'] * 100:.1f}%",
+         "n/a" if r.get("test_skill_vs_24h_ago") is None else f"{r['test_skill_vs_24h_ago'] * 100:.1f}%",
          "n/a" if t == "rain_prob" else f"{r['interval_coverage_test'] * 100:.0f}%"] for t, r in rep["targets"].items()]))
     if rep.get("wind_direction_mae"):
         w = rep["wind_direction_mae"]
@@ -48,7 +49,8 @@ def write_results(ledger: Ledger):
                               "ROUND(AVG(latency_ms)/1000,2) avg_seconds FROM agent_runs GROUP BY agent"),
         ("LLM calls", "SELECT COALESCE(model,'none') model, status, COUNT(*) calls, COALESCE(MAX(error),'') example_problem FROM llm_calls GROUP BY model, status"),
         ("Service calls", "SELECT service, COUNT(*) calls, SUM(status!='ok') failed FROM api_calls GROUP BY service"),
-        ("Latest drift check", "SELECT kind, subject, ROUND(value,3) value, ROUND(threshold,3) threshold, drifted FROM drift_events WHERE run_id=(SELECT run_id FROM drift_events ORDER BY id DESC LIMIT 1)"),
+        ("Failure log", "SELECT source, name, status, COUNT(*) failures, MAX(error) example FROM failure_log GROUP BY source, name, status"),
+        ("Latest drift check", "SELECT kind, subject, ROUND(value,3) value, ROUND(threshold,3) threshold, drifted, action FROM drift_events WHERE run_id=(SELECT run_id FROM drift_events ORDER BY id DESC LIMIT 1)"),
         ("Retraining requests", "SELECT requested_at, reason, status FROM retrain_requests ORDER BY id DESC LIMIT 10")):
         df = q(sql)
         out += [f"## {title}\n", _table(list(df), df.fillna("n/a").values.tolist()) if len(df) else "None recorded.\n"]
