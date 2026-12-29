@@ -24,7 +24,7 @@ from .drift import calibrate
 from .evaluation import by_horizon, direction_mae, event_scores, score
 from .explain import explain_target
 from .features import HISTORY_HOURS, Dataset
-from .hazards import THRESHOLDS
+from .hazards import THRESHOLDS, heat_index
 from .ledger import Ledger, iso, now_utc
 from .models.base import FAMILIES, candidates, make
 from .registry import ModelRegistry
@@ -138,6 +138,10 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
             "seasonal_naive": direction_mae(u, v, data.anchor("wind_u", test), data.anchor("wind_v", test))}
     report["alert_quality"] = {t: event_scores(data.y(t, test), test_predictions[t], limit)
                                for t, limit in THRESHOLDS.items() if t in test_predictions}
+    if {"temperature", "humidity"} <= set(test_predictions):
+        report["alert_quality"]["heat"] = event_scores(
+            heat_index(data.y("temperature", test), data.y("humidity", test)),
+            heat_index(test_predictions["temperature"], test_predictions["humidity"]), THRESHOLDS["heat"])
     report["drift_thresholds"] = calibrate(data)
     write_json(state_dir() / "training_report.json", report)
     write_json(state_dir() / "explanations.json", explanations)

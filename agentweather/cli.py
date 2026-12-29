@@ -8,6 +8,7 @@ import os
 
 from .agents.context import Context
 from .agents.graph import run_agents
+from .config import state_dir
 from .ledger import Ledger
 from .pipeline import backfill, build_dataset, ingest, replay
 from .registry import ModelRegistry
@@ -31,8 +32,17 @@ def main(argv=None) -> None:
     sub.add_parser("results", help="write docs/RESULTS.md from stored results")
     sub.add_parser("status", help="show the latest run")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=[
+        logging.StreamHandler(), logging.FileHandler(state_dir() / "agentweather.log", encoding="utf-8")])
 
+    try:
+        run(args)
+    except Exception:
+        logging.exception("%s failed", args.command)      # keep the reason in the log file too
+        raise
+
+
+def run(args) -> None:
     store, ledger, registry = FeatureStore(), Ledger(), ModelRegistry()
     if args.command == "backfill":
         data = backfill(store, ledger, args.start)

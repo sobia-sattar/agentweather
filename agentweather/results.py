@@ -40,7 +40,7 @@ def write_results(ledger: Ledger):
         for t, r in rep["targets"].items() for n, s in sorted(r["scores"].items(), key=lambda x: x[1]["validation"]["rmse"])]))
     out.append("## Alert quality, test window\n")
     out.append(_table(["Metric", "Threshold", "Actual hours", "Hits", "Misses", "False alarms", "Precision", "Recall"], [
-        [TARGETS[t].label, q["threshold"], q["events"], q["hits"], q["misses"], q["false_alarms"], _f(q["precision"], 2), _f(q["recall"], 2)]
+        ["Heat index" if t == "heat" else TARGETS[t].label, q["threshold"], q["events"], q["hits"], q["misses"], q["false_alarms"], _f(q["precision"], 2), _f(q["recall"], 2)]
         for t, q in rep["alert_quality"].items()]))
     q = ledger.query
     for title, sql in (

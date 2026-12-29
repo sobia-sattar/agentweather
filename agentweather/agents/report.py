@@ -7,6 +7,7 @@ import re
 import numpy as np
 
 from ..config import config
+from ..hazards import aqi_category
 from ..ledger import iso, now_utc
 from ..llm import ask, ungrounded_numbers
 from .context import Context, clock, local
@@ -17,14 +18,6 @@ paragraphs in plain prose: the overall picture; air quality, humidity, UV and wi
 Mention every active alert. Use only numbers that appear in the facts, and round sensibly. Never invent causes,
 places, records or comparisons. 130 to 180 words. No lists, no markdown."""
 COMPASS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
-
-
-def aqi_category(value: float) -> str:
-    for limit, name in ((50, "good"), (100, "moderate"), (150, "unhealthy for sensitive groups"), (200, "unhealthy"),
-                        (300, "very unhealthy")):
-        if value <= limit:
-            return name
-    return "hazardous"
 
 
 def facts(ctx: Context, run_id: str) -> dict:

@@ -40,7 +40,11 @@ def drift(ctx: Context, run_id: str) -> dict:
     if retrain:
         since = iso(now_utc() - timedelta(hours=cfg["retrain_cooldown_hours"]))
         recent = ctx.ledger.query("SELECT requested_at FROM retrain_requests WHERE requested_at>=?", (since,))
-        if len(recent):
+        trained = ctx.ledger.query("SELECT finished_at FROM runs WHERE kind='training' AND status='ok' AND finished_at>=?",
+                                   (since,))
+        if len(trained):
+            retrain, note = False, f"{note}; models were retrained in the last {cfg['retrain_cooldown_hours']} hours"
+        elif len(recent):
             retrain, note = False, f"{note}; retraining already requested in the last {cfg['retrain_cooldown_hours']} hours"
         else:
             ctx.ledger.insert("retrain_requests", run_id=run_id, requested_at=iso(now_utc()), reason=note,

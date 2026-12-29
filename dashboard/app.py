@@ -52,10 +52,9 @@ if repo and not (ROOT / "state" / "ledger.db").exists():
         st.stop()
 
 import charts as c                                                     # noqa: E402
-from agentweather.agents.report import aqi_category                    # noqa: E402
 from agentweather.config import TARGETS, config, state_dir             # noqa: E402
 from agentweather.drift import match_actuals                           # noqa: E402
-from agentweather.hazards import HAZARDS                               # noqa: E402
+from agentweather.hazards import HAZARDS, aqi_category                 # noqa: E402
 from agentweather.ledger import Ledger                                 # noqa: E402
 from agentweather.util import read_json                                # noqa: E402
 
@@ -63,7 +62,7 @@ TZ, CITY = config()["city"]["timezone"], config()["city"]["name"]
 METRICS = ["aqi", "temperature", "precipitation", "humidity", "uv_index", "wind_speed"]
 UNIT = {k: TARGETS[k].unit for k in METRICS} | {"aqi": ""}
 LABEL = {k: t.label for k, t in TARGETS.items()} | {"pm2_5": "PM2.5", "pm10": "PM10", "pressure": "Pressure",
-         "cloud_cover": "Cloud cover", "dew_point": "Dew point", "ozone": "Ozone"}
+         "cloud_cover": "Cloud cover", "dew_point": "Dew point", "ozone": "Ozone", "heat": "Heat index"}
 MODEL = {"persistence": "Persistence (baseline)", "seasonal_naive": "Same hour yesterday (baseline)",
          "climatology": "Climatology (baseline)", "ridge": "Ridge regression", "logistic": "Logistic regression",
          "random_forest": "Random forest", "gradient_boosting": "Gradient boosting", "sarimax": "SARIMAX", "lstm": "LSTM"}
@@ -165,14 +164,18 @@ def today():
     ow, aq = station.get("openweather", {}), station.get("aqicn", {})
 
     temp = ow.get("temperature", now["temperature"] if now is not None else None)
-    air = aq.get("aqi") or (now["aqi"] if now is not None else fc.aqi.iloc[0])
-    aqi_state = "good" if air <= 50 else "warning" if air <= 100 else "serious" if air <= 150 else "critical"
+    air = aq.get("aqi") or (now["aqi"] if now is not None else None)
+    temp_text = "No reading" if temp is None or temp != temp else f"{temp:.0f}°C"
+    air = None if air is None or air != air else air
+    aqi_state = "warning" if air is None or 50 < air <= 100 else "good" if air <= 50 else "serious" if air <= 150 else "critical"
+    air_text = "No current AQI reading" if air is None else f"Air quality {aqi_category(air)}, AQI {air:.0f}"
+    air_source = "AQICN station reading" if aq.get("aqi") else "CAMS model via Open-Meteo"
     sky = (ow.get("description") or "").capitalize()
     source = "OpenWeather station reading" if ow else f"Open-Meteo analysis for {history.index[-1]:%H:%M}" if len(history) else ""
-    st.html(f"""<div class="hero"><div><div class="t">{temp:.0f}°C</div>
+    st.html(f"""<div class="hero"><div><div class="t">{temp_text}</div>
       <div class="s">{html.escape(CITY)} now{', ' + html.escape(sky.lower()) if sky else ''}. {html.escape(source)}.</div></div>
-      <div>{tag(f"Air quality {aqi_category(air)}, AQI {air:.0f}", aqi_state)}
-      <div class="s">Forecast issued {issued:%a %d %b, %H:%M} {'' if age < 3 else f'({age:.0f} hours ago)'}</div></div></div>""")
+      <div>{tag(air_text, aqi_state)}
+      <div class="s">{air_source}. Forecast issued {issued:%a %d %b, %H:%M} {'' if age < 3 else f'({age:.0f} hours ago)'}</div></div></div>""")
     if age >= 3:
         st.warning("This forecast is out of date. The hourly pipeline may have stopped: see Agents for failures.")
 

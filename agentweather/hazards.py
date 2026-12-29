@@ -38,7 +38,15 @@ HAZARDS = {h.key: h for h in [
            "Avoid underpasses and flooded roads, and keep clear of power lines and open drains."),
 ]}
 # Thresholds used to score alert quality on the test year.
-THRESHOLDS = {"aqi": 151, "uv_index": 8, "wind_speed": 50, "precipitation": 4, "temperature": 38}
+THRESHOLDS = {"aqi": 151, "uv_index": 8, "wind_speed": 50, "precipitation": 4, "heat": 41}
+
+
+def aqi_category(value: float) -> str:
+    for limit, name in ((50, "good"), (100, "moderate"), (150, "unhealthy for sensitive groups"), (200, "unhealthy"),
+                        (300, "very unhealthy")):
+        if value <= limit:
+            return name
+    return "hazardous"
 
 
 def heat_index(temp_c, humidity):
