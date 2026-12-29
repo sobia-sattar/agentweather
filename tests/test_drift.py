@@ -35,7 +35,7 @@ def test_shifted_data_triggers_one_retrain(raw, ledger, state):
     assert len(trained) == 1
     log = ledger.query("SELECT * FROM drift_events WHERE drifted=1")
     assert {"retraining requested"} < set(log.action) and log[["checked_at", "subject", "kind", "value", "threshold"]].notna().all().all()
-    assert first["drift"]["detail"]["alert_team"]
+    assert first["drift"]["detail"]["alert_team"] and not second["drift"]["detail"]["alert_team"]     # told once
 
 
 def forecasts(data, error):

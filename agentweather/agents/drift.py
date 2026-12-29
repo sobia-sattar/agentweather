@@ -50,10 +50,13 @@ def drift(ctx: Context, run_id: str) -> dict:
         else:
             ctx.ledger.insert("retrain_requests", run_id=run_id, requested_at=iso(now_utc()), reason=note,
                               status="open", resolved_at=None)
+    before = ctx.ledger.query("SELECT kind, subject FROM drift_events WHERE drifted=1 AND "
+                              "run_id=(SELECT run_id FROM drift_events ORDER BY id DESC LIMIT 1)")
+    fresh = {(e["kind"], e["subject"]) for e in events if e["drifted"]} - set(before.itertuples(index=False, name=None))
     taken = "retraining requested" if retrain else (f"held: {note.split('; ')[-1]}" if note else "logged, below the retraining rule")
     ctx.ledger.insert_many("drift_events", [dict(run_id=run_id, checked_at=iso(now_utc()), **e,
                                                  action=taken if e["drifted"] else "none") for e in events])
     checked = sum(e["value"] is not None for e in events)
     decision = f"Retrain: {note}" if retrain else (f"Hold: {note}" if note else "No action: within limits")
     return {"decision": decision, "detail": {"retrain": retrain, "checked": checked, "data_drift": data_hits,
-                                             "model_drift": model_hits, "alert_team": bool(data_hits or model_hits)}}
+                                             "model_drift": model_hits, "alert_team": bool(fresh)}}
