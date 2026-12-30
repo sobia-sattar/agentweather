@@ -16,7 +16,7 @@ SAMPLES = 400
 
 
 def explain_target(data: Dataset, target: str, winner: str, fit_origins, sample_origins) -> dict:
-    explained = "guided_boosting" if winner == "blend" or winner.startswith("guided_") else "gradient_boosting"
+    explained = "guided_boosting" if winner.endswith("blend") or winner.startswith("guided_") else "gradient_boosting"
     surrogate = winner != explained
     model = make(explained, target).fit(data, fit_origins)
     cube, names = model.cube(data, sample_origins)

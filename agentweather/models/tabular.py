@@ -156,5 +156,59 @@ class Blend(Forecaster):
         return np.mean([m.predict(data, origins) for m in self.parts], axis=0)
 
 
-MODELS = {m.name: m for m in (Blend, RidgeModel, Logistic, RandomForest, GradientBoosting, GuidedBoosting, GuidedRidge,
+class RollingAqi:
+    """Adds the already measured part of the 24-hour particle means that the US AQI is built from."""
+
+    def cube(self, data, origins):
+        base, names = super().cube(data, origins)
+        extra, extra_names = data.rolling_aqi(origins)
+        return np.concatenate([base, extra], axis=2), [*names, *extra_names]
+
+
+class RollingForest(RollingAqi, RandomForest):
+    """Learns errors relative to how much of the 24-hour mean is still open, which grows with the horizon."""
+    SPREAD = (np.arange(1, HORIZON + 1) + 4) / (HORIZON + 4)
+
+    def fit(self, data, origins):
+        cube, self.feature_names = self.cube(data, origins)
+        delta = (data.y(self.target, origins) - self.anchor(data, origins)) / self.SPREAD
+        ok = ~np.isnan(delta)
+        self.model = self.estimator().fit(cube[ok], delta[ok])
+        return self
+
+    def raw(self, data, origins):
+        cube, _ = self.cube(data, origins)
+        delta = self.model.predict(cube.reshape(-1, cube.shape[-1])).reshape(len(origins), HORIZON)
+        return delta * self.SPREAD + self.anchor(data, origins)
+
+
+class RollingRidge(RollingAqi, GuidedRidge):
+    pass
+
+
+class AqiBlend(Blend):
+    """Blend that knows how the AQI is computed."""
+    name = "aqi_blend"
+
+    def fit(self, data, origins):
+        self.parts = [m(self.target).fit(data, origins) for m in (RollingForest, RollingRidge)]
+        return self
+
+
+class RainBlend(Blend):
+    """Average of the blend and guided boosting, and no rain at all where rain is unlikely.
+
+    Regression spreads small amounts over dry hours. The rain-probability blend decides which hours are dry."""
+    name, DRY_BELOW = "rain_blend", 0.15
+
+    def fit(self, data, origins):
+        self.parts = [m(self.target).fit(data, origins) for m in (Blend, GuidedBoosting)]
+        self.chance = Blend("rain_prob").fit(data, origins)
+        return self
+
+    def raw(self, data, origins):
+        return np.where(self.chance.predict(data, origins) >= self.DRY_BELOW, super().raw(data, origins), 0.0)
+
+
+MODELS = {m.name: m for m in (Blend, AqiBlend, RainBlend, RidgeModel, Logistic, RandomForest, GradientBoosting, GuidedBoosting, GuidedRidge,
                               GuidedLogistic)}

@@ -80,7 +80,8 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
              (data.origins(windows["train"][0], middle - purge, step), evals["validation"][~early])]
     test_fit = data.origins(windows["train"][0], v_end, step)
     report["origins"]["test_fit"] = len(test_fit)
-    val_predictions, test_predictions, test_upper, explanations = {}, {}, {}, {}
+    test_predictions, test_upper, explanations = {}, {}, {}
+    alert_validation, alert_test = {}, {}          # from the model that stays in production, which may not be the winner
 
     for target in targets or TARGETS:
         rows, scores, preds = [], {}, {}
@@ -112,7 +113,6 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
         baseline = min((n for n in scores if FAMILIES[n] == "Baseline"),
                        key=lambda n: primary(target, scores[n]["validation"]))
         test_predictions[target] = preds[winner]["test"]
-        val_predictions[target] = preds[winner]["validation"]
         base_test = primary(target, scores[baseline]["test"])
         skill = 1 - primary(target, scores[winner]["test"]) / base_test if base_test else None
         yesterday = scores.get("seasonal_naive")
@@ -138,7 +138,11 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
                 "expected_rmse": scores[winner]["validation"]["rmse"],
                 "expected_rmse_by_month": _monthly(data, evals["validation"], truth["validation"],
                                                    preds[winner]["validation"]), "interval": interval})
+        serving = winner if decision["promoted"] else registry.meta(target)["model"]
+        serving = serving if serving in preds else winner
+        alert_validation[target], alert_test[target] = preds[serving]["validation"], preds[serving]["test"]
         report["targets"][target] = {
+            "serving": serving,
             "scores": scores, "winner": winner, "family": FAMILIES[winner], "best_baseline": baseline,
             "test_skill_vs_baseline": skill, "test_skill_vs_24h_ago": vs_yesterday, "interval_coverage_test": float(inside.mean()), "gate": decision}
         try:
@@ -170,12 +174,12 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
     report["alert_cuts"], report["alert_quality_tuned"] = {}, {}
     for key, limit in THRESHOLDS.items():
         need = ("temperature", "humidity") if key == "heat" else (key,)
-        if not set(need) <= set(val_predictions):
+        if not set(need) <= set(alert_validation):
             continue
         series = lambda source: heat_index(*(source(n) for n in need)) if key == "heat" else source(key)
-        cuts = tune_cuts(HAZARDS[key], series(lambda n: data.y(n, evals["validation"])), series(val_predictions.get))
+        cuts = tune_cuts(HAZARDS[key], series(lambda n: data.y(n, evals["validation"])), series(alert_validation.get))
         report["alert_cuts"][key] = cuts
-        i, y, p = HAZARDS[key].limits.index(limit), series(lambda n: data.y(n, test)), series(test_predictions.get)
+        i, y, p = HAZARDS[key].limits.index(limit), series(lambda n: data.y(n, test)), series(alert_test.get)
         report["alert_quality_tuned"][key] = {k: {**event_scores(y, p, limit, cuts[k][i]), "cut": cuts[k][i]}
                                               for k in ("likely", "possible")}
     report["drift_thresholds"] = calibrate(data)
