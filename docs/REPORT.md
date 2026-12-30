@@ -72,9 +72,15 @@ All agents exchange results through the Forecast Ledger, and every run records l
 
 If the Forecast Agent fails twice, Alert and Report are skipped and Drift still runs.
 
-## 6. LLM failures
+## 6. LLM use and failures
 
-Groq retired the Llama 3.3 70B model that many guides use in August 2026, so the system calls `openai/gpt-oss-120b`, then `openai/gpt-oss-20b`. Groq's published limit was 100 requests a day per model in December 2026. Unchanged alerts reuse their wording, and the client stops at 90. When both models fail, or an answer contains a wrong number, a fixed template is published. Every prompt, answer and rejection is stored.
+The agents try Groq first when a key is set, then a local open model, then a fixed template. There is no Groq key yet: its sign-up failed on Groq's side three times on 30 December 2026. Until then the hourly job runs Qwen 2.5 (3B) through Ollama on GitHub's own machine, which needs no account and takes about 20 to 30 seconds per answer.
+
+What went wrong in real runs: the small model twice returned a correct bulletin without a headline. Both were rejected and the template was published. The factual headline is now added in that case, and the next bulletin was accepted. A rejected model is told what was wrong before it tries again.
+
+The check covers numbers, their units and the length. It does not check wording, so a small model can still place a correct value at a vague time of day ("during the afternoon").
+
+For Groq, the Llama 3.3 70B model that many guides use was retired in August 2026, so the system is set to call `openai/gpt-oss-120b`, then `openai/gpt-oss-20b`. Groq's published limit was 100 requests a day per model in December 2026, and the client stops at 90. Unchanged alerts reuse their wording. Every prompt, answer and rejection is stored.
 
 ## 7. Issues found while building
 
@@ -95,12 +101,12 @@ Groq retired the Llama 3.3 70B model that many guides use in August 2026, so the
 
 ## 8. Limits
 
+- **Not yet connected:** OpenWeather, AQICN, Groq and Hopsworks. Their code is tested with stand-ins only, because no accounts exist. Features, models and logs live in the project's own store on the `state` branch.
 - **Rain amounts are not predicted usefully.** Few storms decide the score, and the model chosen on validation does no better than simple baselines on the test year. Use the rain probability instead.
 - The test year was looked at several times while the system was developed. Choices were made on validation only, but the live record on the Drift page is the cleaner proof.
 - AQI alerts still miss part of the unhealthy hours and raise false alarms. RESULTS.md gives both rates.
 - Drift limits for inputs are calibrated on past fortnights, which vary a lot. Small shifts will not trigger them.
 - No hour above 50 km/h wind occurred in the test year, so the wind alert is untested on real events.
-- Hourly rain in Karachi is rare. Expect a low R² for rain amount and treat the probability as the useful output.
 - SHAP explains the gradient boosting model. Where another model is in production, the dashboard says so.
 - GitHub schedules can start late, so an hourly run is not guaranteed on the minute.
 - Alerts are automated guidance and not official warnings.
