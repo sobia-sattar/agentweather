@@ -228,7 +228,7 @@ def test_model_from_an_older_feature_set_is_retired_not_misused(data, state, mon
     assert registry.load("temperature") is None and (state / "models/temperature/v1/model.joblib").exists()
 
 
-@pytest.mark.parametrize("name", ["ci", "hourly", "train"])
+@pytest.mark.parametrize("name", ["ci", "hourly", "train", "dashboard"])
 def test_workflows_are_valid_and_carry_no_secrets(name):
     import yaml
     text = (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()

@@ -1,0 +1,30 @@
+name: Check public dashboard
+on:
+  schedule:
+    - cron: "35 5 * * *"      # 10:35 in Karachi
+  workflow_dispatch:
+permissions: {contents: read, issues: write}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12"}
+      - name: Install a browser
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+      - name: Open every page as a stranger
+        run: python scripts/check_dashboard.py https://agentweather-pk.streamlit.app
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with: {name: dashboard-screenshots, path: shots, retention-days: 30}
+      - name: Report failure
+        if: failure()
+        run: |
+          scripts/notify.sh "Public dashboard check failed" "A page did not load for a new visitor. See the run and its screenshots."
