@@ -312,3 +312,20 @@ def test_workflows_are_valid_and_carry_no_secrets(name):
     flow = yaml.safe_load(text)
     assert next(iter(flow["jobs"].values()))["steps"] and "permissions" in flow
     assert "gsk_" not in text and "schedule" in flow.get(True, {}) or name == "ci"
+
+
+def test_surplus_timers_stop_early(state, tmp_path):
+    import json
+    from datetime import datetime, timezone
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from due import due
+    now = datetime(2026, 12, 30, 14, 40, tzinfo=timezone.utc)
+    assert due("hourly", now, tmp_path) and due("train", now, tmp_path)              # nothing stored yet
+    book = Ledger()
+    for issued, needed in (("2026-12-30T13:59:00Z", True), ("2026-12-30T14:07:00Z", False)):
+        book.insert("forecasts", run_id=issued, mode="live", issued_at=issued, target_time="2026-12-30T15:00:00Z", horizon=1)
+        from agentweather.config import state_dir
+        assert due("hourly", now, state_dir()) is needed
+    for trained, needed in (("2026-12-30T09:30:00Z", False), ("2026-12-29T20:50:00Z", True)):
+        (tmp_path / "training_report.json").write_text(json.dumps({"trained_at": trained}))
+        assert due("train", now, tmp_path) is needed

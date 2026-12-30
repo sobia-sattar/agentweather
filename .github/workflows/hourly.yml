@@ -1,7 +1,7 @@
 name: Hourly forecast
 on:
   schedule:
-    - cron: "12,42 * * * *"   # GitHub may delay or drop runs: the second does nothing if the hour is done
+    - cron: "7,22,37,52 * * * *"   # GitHub delays or drops many timers. Once an hour is done the others stop at once
   workflow_dispatch:
     inputs:
       drill:
@@ -15,7 +15,18 @@ on:
 permissions: {contents: write, actions: write, issues: write}
 concurrency: {group: agentweather-state, cancel-in-progress: false}
 jobs:
+  due:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs: {run: "${{ steps.check.outputs.run }}"}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/state.sh pull
+      - id: check
+        run: python3 scripts/due.py hourly
   hourly:
+    needs: due
+    if: needs.due.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

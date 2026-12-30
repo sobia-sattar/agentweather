@@ -1,14 +1,25 @@
 name: Train models
 on:
   schedule:
-    - cron: "42 20 * * *"     # 01:42 in Karachi
+    - cron: "42 20,2,8 * * *"     # 01:42 in Karachi, then two spares that stop if training is done
   workflow_dispatch:
     inputs:
       reason: {description: Why this run was started, default: manual, required: false}
 permissions: {contents: write, issues: write}
 concurrency: {group: agentweather-state, cancel-in-progress: false}
 jobs:
+  due:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs: {run: "${{ steps.check.outputs.run }}"}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/state.sh pull
+      - id: check
+        run: python3 scripts/due.py train
   train:
+    needs: due
+    if: needs.due.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
