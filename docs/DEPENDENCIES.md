@@ -34,7 +34,7 @@
 | plotly | 7.3.0 | Dashboard charts |
 | matplotlib | 3.11.2 | EDA figures |
 | pytest | 9.2.0 | Tests |
-| hopsworks | 5.3.2 | Optional: feature store and registry |
+| hopsworks[python] | 5.3.2 | Feature store and registry, needed only with a Hopsworks key |
 
 The hosted dashboard installs only `dashboard/requirements.txt` (no ML frameworks).
 

@@ -33,8 +33,21 @@ def headline(rep: dict) -> str:
             + f"\nTest period {a[:10]} to {b[:10]}, not used to choose models or cut-offs. Training run `{rep['training_id']}`.\n")
 
 
-def _refresh(path, text: str) -> None:
-    start, end = "<!-- results: written by `python -m agentweather results` -->", "<!-- /results -->"
+def alert_summary(rep: dict) -> str:
+    """AQI alerts by lead time and the heavy-rain watch, for the report."""
+    aqi, watch = rep.get("alert_by_lead", {}).get("aqi", {}), rep.get("rain_watch")
+    text = _table(["'Likely' AQI alerts, hours ahead", "Precision", "Recall"], [
+        [k, _f(v["precision"], 2), _f(v["recall"], 2)] for k, v in aqi.items()])
+    if watch:
+        t = watch["test"]
+        text += (f"\nHeavy-rain watch (published forecast of {watch['cut']} mm or more in 24 hours): on the test year it caught {t['hits']} of "
+                 f"{t['events']} windows with an hour above {t['threshold']} mm, with {t['false_alarms']} false alarms. Those windows fall on "
+                 f"only {t['days']} separate days, so the rates are rough.\n")
+    return text
+
+
+def _refresh(path, text: str, name: str = "results") -> None:
+    start, end = f"<!-- {name}: written by `python -m agentweather results` -->", f"<!-- /{name} -->"
     page = path.read_text(encoding="utf-8") if path.exists() else ""
     if start in page and end in page:
         path.write_text(page[:page.index(start)] + f"{start}\n{text}{end}" + page[page.index(end) + len(end):], encoding="utf-8")
@@ -108,4 +121,5 @@ def write_results(ledger: Ledger):
     path.write_text("\n".join(out), encoding="utf-8")
     for page in (ROOT / "README.md", ROOT / "docs" / "REPORT.md"):
         _refresh(page, headline(rep))
+        _refresh(page, alert_summary(rep), "alerts")
     return path

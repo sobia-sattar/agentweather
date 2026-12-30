@@ -11,16 +11,16 @@
 <!-- results: written by `python -m agentweather results` -->
 | Metric | Model | RMSE | MAE | R² | Error below the same hour yesterday |
 | --- | --- | --- | --- | --- | --- |
-| AQI | aqi_blend | 8.21 | 4.79 | 0.85 | 48% |
-| Temperature | blend | 0.74 | 0.50 | 0.97 | 36% |
-| Humidity | guided_ridge | 5.20 | 3.59 | 0.93 | 53% |
-| Precipitation | rain_blend | 0.15 | 0.02 | -0.03 | 30% |
+| AQI | aqi_blend | 8.24 | 4.91 | 0.85 | 48% |
+| Temperature | blend | 0.73 | 0.50 | 0.98 | 36% |
+| Humidity | guided_ridge | 5.17 | 3.57 | 0.93 | 53% |
+| Precipitation | rain_blend | 0.14 | 0.02 | -0.03 | 32% |
 | UV index | gradient_boosting | 0.44 | 0.17 | 0.97 | 11% |
 | Wind speed | blend | 2.19 | 1.64 | 0.76 | 36% |
-| Rain probability | blend | Brier 0.043 | 0.09 | 0.26 | 47% |
+| Rain probability | blend | Brier 0.043 | 0.09 | 0.27 | 47% |
 | Wind direction | blend of components | n/a | 12° | n/a | 46% |
 
-Test period 2025-11-15 to 2026-11-14, never used for any choice. Training run `train-20261230T175015`.
+Test period 2025-11-15 to 2026-11-14, not used to choose models or cut-offs. Training run `train-20261230T193053`.
 <!-- /results -->
 
 Two honest limits: rain **amounts** have no useful skill (use the probability and the 24-hour heavy-rain watch), and AQI alerts are reliable up to about 12 hours ahead, not a full day. Details are in the [report](docs/REPORT.md).
@@ -93,7 +93,7 @@ No key is needed for training or forecasting. Put keys in `.env` locally and in 
 | --- | --- | --- |
 | `GROQ_API_KEY` | https://console.groq.com | Alerts and reports are written by a small open model on GitHub's machine, or by templates |
 | `OPENWEATHER_API_KEY` | https://openweathermap.org/api | Current conditions come from Open-Meteo |
-| `AQICN_TOKEN` | https://aqicn.org/data-platform/token/ | Current AQI comes from Open-Meteo |
+| `AQICN_TOKEN` | https://aqicn.org/data-platform/token/ | Current AQI comes from Open-Meteo. This is also the case now, because no AQICN station in Karachi is reporting |
 | `HOPSWORKS_API_KEY`, `HOPSWORKS_PROJECT` | https://www.hopsworks.ai | Feature store and registry stay local. Also run `pip install -r requirements-hopsworks.txt`. The project name is optional when the account has one project |
 
 To use a local model on your own computer, install [Ollama](https://ollama.com), run `ollama pull qwen2.5:3b` and set `LOCAL_LLM_URL=http://localhost:11434/v1` in `.env`.

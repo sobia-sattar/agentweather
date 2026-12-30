@@ -12,16 +12,16 @@ AgentWeather forecasts air quality, temperature, rain, humidity, UV and wind for
 <!-- results: written by `python -m agentweather results` -->
 | Metric | Model | RMSE | MAE | R² | Error below the same hour yesterday |
 | --- | --- | --- | --- | --- | --- |
-| AQI | aqi_blend | 8.21 | 4.79 | 0.85 | 48% |
-| Temperature | blend | 0.74 | 0.50 | 0.97 | 36% |
-| Humidity | guided_ridge | 5.20 | 3.59 | 0.93 | 53% |
-| Precipitation | rain_blend | 0.15 | 0.02 | -0.03 | 30% |
+| AQI | aqi_blend | 8.24 | 4.91 | 0.85 | 48% |
+| Temperature | blend | 0.73 | 0.50 | 0.98 | 36% |
+| Humidity | guided_ridge | 5.17 | 3.57 | 0.93 | 53% |
+| Precipitation | rain_blend | 0.14 | 0.02 | -0.03 | 32% |
 | UV index | gradient_boosting | 0.44 | 0.17 | 0.97 | 11% |
 | Wind speed | blend | 2.19 | 1.64 | 0.76 | 36% |
-| Rain probability | blend | Brier 0.043 | 0.09 | 0.26 | 47% |
+| Rain probability | blend | Brier 0.043 | 0.09 | 0.27 | 47% |
 | Wind direction | blend of components | n/a | 12° | n/a | 46% |
 
-Test period 2025-11-15 to 2026-11-14, never used for any choice. Training run `train-20261230T175015`.
+Test period 2025-11-15 to 2026-11-14, not used to choose models or cut-offs. Training run `train-20261230T193053`.
 <!-- /results -->
 
 - Every selected model beats "same hour yesterday" on the unseen year. R² near 0.97 for temperature and UV partly reflects their strong daily cycle, so the last column is the fairer measure.
@@ -68,9 +68,9 @@ flowchart LR
 | Open-Meteo air quality (CAMS) | US AQI, PM2.5, PM10, ozone, NO2, UV index | Hourly history from August 2022 |
 | Open-Meteo previous runs | Weather-model forecasts published a day or two ahead, archived since January 2024 | Lets the models correct a real forecast instead of guessing from the past alone |
 | OpenWeather | Current conditions, and hourly pollutant history from November 2020 | Second source. Its free plan has no multi-year weather history |
-| AQICN | Current station AQI, stored hourly | Ground station reading. Its API gives current values, not hourly history |
+| AQICN | Current station AQI, stored hourly | Ground station reading, used only from live stations within 60 km. On 30 December 2026 there was none: the city's only listed station, at the US Consulate, last reported on 4 March 2025 |
 
-The training truth is therefore model analysis on a grid of roughly 10 km for weather and coarser for air quality, not a station. It can differ from a street-level sensor, especially for AQI. The sources are aligned to one record per hour. Open-Meteo defines the main columns, and OpenWeather and AQICN stay in separate columns (`ow_*`, `aqicn_aqi`) rather than being averaged, so a bias between sources stays visible to the models.
+The training truth is therefore model analysis on a grid of roughly 10 km for weather and coarser for air quality, not a station. It can differ from a street-level sensor, especially for AQI. How much is uncertain became clear when OpenWeather was connected: over 37,500 shared hours its PM2.5 for Karachi averages 61 µg/m³ against 30 in CAMS, with a correlation of 0.52. AgentWeather forecasts the CAMS value, so its AQI should be read as the model's view and may well be too low. The sources are aligned to one record per hour. Open-Meteo defines the main columns, and OpenWeather and AQICN stay in separate columns (`ow_*`, `aqicn_aqi`) rather than being averaged, so a bias between sources stays visible to the models.
 
 ### A break in the source
 
@@ -111,7 +111,7 @@ One caveat: the truth for weather metrics comes from the same provider as the gu
 
 ### Using how the AQI is computed
 
-The US index follows 24-hour mean PM2.5 and PM10. Rebuilding it from the stored particle data matches the reported AQI with a correlation of 0.99 in every year. The value five hours ahead therefore already contains 19 measured hours. The AQI ensemble receives that measured part, and its forest learns errors in proportion to how much of the mean is still open. On validation this lowered RMSE from about 8.9 to 8.5, and on the test year from 8.6 to 8.1. Alerts became more precise (61% to 68%) at slightly lower recall (48% to 45%), so their overall quality barely changed. An event classifier trained directly on "AQI above 150" was also tried. It was no better than the ensemble, so it was left out.
+The US index follows 24-hour mean PM2.5 and PM10. Rebuilding it from the stored particle data matches the reported AQI with a correlation of 0.99 in every year. The value five hours ahead therefore already contains 19 measured hours. The AQI ensemble receives that measured part, and its forest learns errors in proportion to how much of the mean is still open. On validation this lowered RMSE from about 8.9 to 8.5, and on the test year from 8.6 to between 8.1 and 8.2. An event classifier trained directly on "AQI above 150" was also tried. It was no better than the ensemble, so it was left out.
 
 ### Rain amount
 
@@ -119,17 +119,22 @@ Only about 55 hours above 4 mm exist in 4.4 years of data, so storm amounts cann
 
 ### Heavy rain
 
-The hour of a downpour could not be predicted: no hourly alert caught any of the test year's hours above 4 mm, and neither did several other scores tried on validation. The day often can. When the published weather forecast adds up to enough rain over the next 24 hours, the Alert Agent issues a watch for the whole period and says that the hour is unknown. The cut-off comes from validation. On the test year it caught 8 of 11 such windows, with 4 false alarms. Those windows fall on only 5 separate days, so treat the rates as rough.
+The hour of a downpour could not be predicted: no hourly alert caught any of the test year's hours above 4 mm, and neither did several other scores tried on validation. The day often can. When the published weather forecast adds up to enough rain over the next 24 hours, the Alert Agent issues a watch for the whole period and says that the hour is unknown. The cut-off comes from validation.
 
-### AQI alerts by lead time
+### Alert quality by lead time
 
-| Hours ahead | Precision | Recall |
+<!-- alerts: written by `python -m agentweather results` -->
+| 'Likely' AQI alerts, hours ahead | Precision | Recall |
 | --- | --- | --- |
-| 1 to 6 | 0.94 | 0.74 |
-| 7 to 12 | 0.84 | 0.50 |
-| 13 to 24 | 0.68 | 0.22 |
+| 1 to 6 h | 0.78 | 0.83 |
+| 7 to 12 h | 0.79 | 0.56 |
+| 13 to 24 h | 0.60 | 0.32 |
+| any hour of the next 24 | 0.94 | 0.42 |
 
-The AQI is a 24-hour mean, so the near hours are mostly measured already. Beyond half a day the outcome depends on pollution not yet emitted or blown in, and no archived pollution forecast was available to help. Separate cut-offs per lead time and a direct event classifier were tried on validation and gave no gain. The cut-off trades precision for recall: between retraining runs the balance moves (precision 0.61 to 0.83, recall 0.42 to 0.48) while the overall F1 score stays near 0.55.
+Heavy-rain watch (published forecast of 8.0 mm or more in 24 hours): on the test year it caught 6 of 9 windows with an hour above 4 mm, with 2 false alarms. Those windows fall on only 5 separate days, so the rates are rough.
+<!-- /alerts -->
+
+The AQI is a 24-hour mean, so the near hours are mostly measured already. Beyond half a day the outcome depends on pollution not yet emitted or blown in, and no archived pollution forecast was available to help. Separate cut-offs per lead time and a direct event classifier were tried on validation and gave no gain. The cut-off trades precision for recall, and the balance moves a little with each retraining. On 30 December, "likely" alerts went from precision 0.61 and recall 0.48 in the morning to 0.72 and 0.51 in the evening, after the measured-hours inputs and the OpenWeather history were added.
 
 Windows run in time order with a 24-hour gap: training, a one-year validation window, a one-year test window, and a 45-day gate. A full year is used so that both the monsoon and the smog season are scored.
 
@@ -219,13 +224,15 @@ For Groq, the Llama 3.3 70B model that many guides use was retired in August 202
 | GitHub had started no timed run, and the timer files were last committed under an account without access | The timers now belong to the repository owner, with four chances an hour. Surplus ones stop within seconds |
 | The bulletin said "until 5 pm" when the facts said 19:00 | Clock times are converted and must match the facts |
 | Unset GitHub secrets arrive as empty text, which the Hopsworks client took as a project name | Empty names are removed, and the account's only project is used |
+| AQICN's "nearest station" for Karachi was in Ahmedabad, India, over 500 km away | Only live stations within 60 km count |
 | Hourly data commits would bloat the repository | A `state` branch that always holds one commit |
 | A weather API outage stopped the hourly run | Stored data up to 6 hours old is used, older data fails loudly |
 | Newest Hopsworks client does not support pandas 3 | pandas is pinned below 3 |
 
 ## 11. Limits
 
-- **Not yet connected:** OpenWeather, AQICN and Groq. Their code is tested with stand-ins only.
+- **Not yet connected:** Groq. Its sign-up failed on Groq's side, so its code is tested with stand-ins only. A local model does its job.
+- **No live AQICN station in Karachi.** The connection works and is checked every hour, but there is currently nothing to read. A reading will be used as soon as a station within 60 km reports.
 - **Rain amounts are not predicted usefully.** Few storms decide the score, and the model chosen on validation is no better than a constant on the test year. No hourly alert caught an hour above 4 mm. Use the rain probability and the 24-hour watch instead.
 - The test year was looked at several times while the system was developed. Choices were made on validation only, but the live record on the Drift page is the cleaner proof.
 - AQI alerts still miss part of the unhealthy hours and raise false alarms. RESULTS.md gives both rates.
