@@ -1,9 +1,11 @@
 """Open the public dashboard like a stranger would: new browser, no account, no cookies.
 
-Checks that every page renders real content and shows no error. Saves screenshots to ./shots.
+Checks that every page renders real content and shows no error, and that the Today page shows the numbers of the
+newest stored forecast (./state/ledger.db, when present). Saves screenshots to ./shots.
 Usage: python scripts/check_dashboard.py https://agentweather-pk.streamlit.app
 """
 import re
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -28,6 +30,22 @@ def text_of(page) -> str:
     return "\n".join(out)
 
 
+def newest_forecast() -> list[str]:
+    """What the Today page must show, worked out from the ledger without using dashboard code."""
+    ledger = Path("state/ledger.db")
+    if not ledger.exists():
+        return []
+    with sqlite3.connect(ledger) as db:
+        run, issued = db.execute("SELECT run_id, issued_at FROM forecasts WHERE mode='live' "
+                                 "ORDER BY issued_at DESC, rowid DESC LIMIT 1").fetchone()
+        aqi, low, high, rain, wind = db.execute(
+            "SELECT MAX(aqi), MIN(temperature), MAX(temperature), MAX(rain_prob), MAX(wind_speed) FROM forecasts "
+            "WHERE run_id=?", (run,)).fetchone()
+        headline = db.execute("SELECT headline FROM reports ORDER BY issued_at DESC, rowid DESC LIMIT 1").fetchone()
+    print(f"newest forecast issued {issued}")
+    return [f"{aqi:.0f}", f"{low:.0f} to {high:.0f} °C", f"{rain * 100:.0f}%", f"{wind:.0f} km/h", *(headline or [])]
+
+
 def main(base: str) -> int:
     shots, failed = Path("shots"), 0
     shots.mkdir(exist_ok=True)
@@ -36,6 +54,7 @@ def main(base: str) -> int:
         context = browser.new_context(viewport={"width": 1360, "height": 1800})
         page = context.new_page()
         for path, wanted in PAGES.items():
+            wanted = wanted + (newest_forecast() if path == "" else [])
             page.goto(f"{base.rstrip('/')}/{path}", timeout=90000)
             deadline, text, missing = time.time() + 180, "", wanted
             while time.time() < deadline and missing:

@@ -1,7 +1,7 @@
 name: Check public dashboard
 on:
   schedule:
-    - cron: "35 5 * * *"      # 10:35 in Karachi
+    - cron: "38 5 * * *"      # 10:35 in Karachi
   workflow_dispatch:
 permissions: {contents: read, issues: write}
 jobs:
@@ -18,6 +18,8 @@ jobs:
         run: |
           pip install playwright
           playwright install --with-deps chromium
+      - name: Fetch the stored forecast to compare with
+        run: scripts/state.sh pull
       - name: Open every page as a stranger
         run: python scripts/check_dashboard.py https://agentweather-pk.streamlit.app
       - name: Keep the screenshots
