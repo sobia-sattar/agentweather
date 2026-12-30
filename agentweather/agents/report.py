@@ -100,6 +100,8 @@ def with_headline(text: str, x: dict) -> str:
 
 
 def reason_to_publish(ctx: Context, run_id: str) -> str | None:
+    if ctx.new_report:
+        return "requested"
     last = ctx.ledger.query("SELECT run_id, issued_at, author FROM reports ORDER BY issued_at DESC, rowid DESC LIMIT 1")
     if last.empty:
         return "first report"

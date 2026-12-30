@@ -23,6 +23,7 @@ class Context:
     station: dict = field(default_factory=dict)      # latest OpenWeather / AQICN readings
     origin: int | None = None                        # position of the forecast origin; default: latest hour
     mode: str = "live"
+    new_report: bool = False                         # publish a bulletin even if none is due
 
     @property
     def position(self) -> int:
