@@ -32,6 +32,14 @@ jobs:
           if [ -n "$HOPSWORKS_API_KEY" ]; then pip install -r requirements-hopsworks.txt; fi
       - name: Restore state
         run: scripts/state.sh pull
+      - name: Start a local language model when there is no Groq key
+        if: env.GROQ_API_KEY == ''
+        continue-on-error: true      # without it the agents use their templates
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          for i in $(seq 30); do curl -sf http://localhost:11434/api/version && break; sleep 1; done
+          ollama pull qwen2.5:3b
+          echo "LOCAL_LLM_URL=http://localhost:11434/v1" >> "$GITHUB_ENV"
       - name: Ingest and run the four agents
         id: run
         run: |

@@ -6,7 +6,7 @@ import tempfile
 
 os.environ["AGENTWEATHER_STATE_DIR"] = tempfile.mkdtemp()
 if "live" not in sys.argv:                 # unit tests never touch real services
-    for key in ("GROQ_API_KEY", "HOPSWORKS_API_KEY", "OPENWEATHER_API_KEY", "AQICN_TOKEN"):
+    for key in ("GROQ_API_KEY", "LOCAL_LLM_URL", "HOPSWORKS_API_KEY", "OPENWEATHER_API_KEY", "AQICN_TOKEN"):
         os.environ[key] = ""
 
 import numpy as np
