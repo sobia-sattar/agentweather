@@ -93,6 +93,12 @@ def template(x: dict) -> str:
     return f"{head}\n\n{p1}\n\n{p2}\n\n{p3}"
 
 
+def with_headline(text: str, x: dict) -> str:
+    """Small models often skip the headline. Then the factual one from the template is put on top."""
+    first = text.partition("\n")[0]
+    return text if len(first.split()) <= 18 else f"{template(x).partition(chr(10))[0]}\n\n{text}"
+
+
 def reason_to_publish(ctx: Context, run_id: str) -> str | None:
     last = ctx.ledger.query("SELECT run_id, issued_at, author FROM reports ORDER BY issued_at DESC, rowid DESC LIMIT 1")
     if last.empty:
@@ -121,6 +127,7 @@ def report(ctx: Context, run_id: str) -> dict:
     source = json.dumps(x, ensure_ascii=False)
 
     def check(text):
+        text = with_headline(text, x)
         head, _, body = text.partition("\n")
         if len(body.split()) < 60 or len(head.split()) > 18:
             return "wrong shape: needs a headline and a full bulletin"
@@ -128,7 +135,7 @@ def report(ctx: Context, run_id: str) -> dict:
         return f"numbers not in the facts: {wrong}" if wrong else None
 
     answer = ask(ctx.ledger, run_id, "report", SYSTEM, source, check)
-    text, author = answer or (template(x), "template")
+    text, author = (with_headline(answer[0], x), answer[1]) if answer else (template(x), "template")
     head, _, body = text.partition("\n")
     ctx.ledger.insert("reports", run_id=run_id, issued_at=iso(now_utc()), headline=head.strip(" #*"),
                       body=body.strip(), author=author)
