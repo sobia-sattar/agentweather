@@ -3,8 +3,10 @@
     train ........ | validation (1 year) | test (1 year) ........ | gate (45 days)
     fit candidates | pick the winner     | report, never select   | champion vs challenger
 
-1. Every candidate is fitted on `train` only and ranked on `validation`.
-2. The winner's test score is reported. It plays no part in any choice.
+1. Every candidate is ranked on `validation` by rolling-origin evaluation: the first half is forecast by
+   a model fitted on `train`, the second half by one refitted on `train` plus the first half. This
+   mirrors the daily retraining and lets sources with a short archive show their worth.
+2. The winner, refitted on `train` and `validation`, is scored on `test`. That plays no part in any choice.
 3. The winner is refitted on everything before `gate`: that is the challenger.
 4. Champion and challenger both forecast `gate`, which neither has seen (the champion was
    trained earlier, so its cutoff is older still). The challenger must win to be promoted.
@@ -70,6 +72,14 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
               "windows": {k: [iso(a), iso(b)] for k, (a, b) in windows.items()},
               "origins": {"train": len(fit_origins), **{k: len(v) for k, v in evals.items()}, "gate": len(gate)},
               "targets": {}}
+    # Rolling origin: each fold is forecast by a model that has seen only what came before it.
+    v_start, v_end = windows["validation"]
+    middle, purge = v_start + (v_end - v_start) / 2, timedelta(hours=cfg["purge_hours"])
+    early = data.index[evals["validation"]] < middle
+    folds = [(fit_origins, evals["validation"][early]),
+             (data.origins(windows["train"][0], middle - purge, step), evals["validation"][~early])]
+    test_fit = data.origins(windows["train"][0], v_end, step)
+    report["origins"]["test_fit"] = len(test_fit)
     val_predictions, test_predictions, test_upper, explanations = {}, {}, {}, {}
 
     for target in targets or TARGETS:
@@ -82,8 +92,9 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    model = make(name, target).fit(data, fit_origins)
-                    preds[name] = {k: model.predict(data, o) for k, o in evals.items()}
+                    rolling = [make(name, target).fit(data, seen).predict(data, ahead) for seen, ahead in folds]
+                    final = make(name, target).fit(data, test_fit)
+                    preds[name] = {"validation": np.concatenate(rolling), "test": final.predict(data, evals["test"])}
             except Exception as exc:          # one broken family must not cost us the run
                 log.exception("%s/%s failed", target, name)
                 report.setdefault("failures", []).append({"target": target, "model": name, "error": str(exc)[:300]})
@@ -131,7 +142,7 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
             "scores": scores, "winner": winner, "family": FAMILIES[winner], "best_baseline": baseline,
             "test_skill_vs_baseline": skill, "test_skill_vs_24h_ago": vs_yesterday, "interval_coverage_test": float(inside.mean()), "gate": decision}
         try:
-            explanations[target] = explain_target(data, target, winner, fit_origins, evals["test"])
+            explanations[target] = explain_target(data, target, winner, test_fit, evals["test"])
         except Exception as exc:
             log.exception("explanation for %s failed", target)
             explanations[target] = {"error": str(exc)[:300]}

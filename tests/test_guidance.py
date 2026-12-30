@@ -89,3 +89,25 @@ def test_early_alert_says_why():
     a = detect(f, cuts)[0]
     assert (a["severity"], a["certainty"], a["limit"]) == ("Warning", "likely", 151)
     assert "above the 151 limit" in templates(a)["public"] and detect(f)[0]["severity"] == "Advisory"
+
+
+def test_rolling_validation_never_looks_ahead(data, ledger, state, monkeypatch):
+    """Every fit must end at least 24 hours before the first forecast it is judged on."""
+    from agentweather import training
+    from agentweather.models.naive import SeasonalNaive
+    from agentweather.registry import ModelRegistry
+    checked = []
+
+    def fit(self, d, o):
+        self.last_seen = int(o.max()) + 24
+        return self
+    original = SeasonalNaive.predict
+
+    def predict(self, d, o):
+        checked.append((self.last_seen, int(np.min(o)), len(o)))
+        return original(self, d, o)
+    monkeypatch.setattr(SeasonalNaive, "fit", fit)
+    monkeypatch.setattr(SeasonalNaive, "predict", predict)
+    report = training.train(data, ledger, ModelRegistry(), ["temperature"], {"seasonal_naive"})
+    assert len(checked) == 4 and all(last < first for last, first, _ in checked)      # 2 folds, test, gate
+    assert checked[0][2] + checked[1][2] == report["origins"]["validation"]

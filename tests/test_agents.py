@@ -124,7 +124,7 @@ def test_llm_falls_back_to_second_model(ledger, monkeypatch):
 
 
 def test_invented_numbers_are_rejected(ctx, monkeypatch):
-    fake_llm(monkeypatch, ["Big news\n\n" + "Temperatures hit 87 degrees tomorrow. " * 15] * 9)
+    fake_llm(monkeypatch, ["Big news\n\n" + "Temperatures hit 87 degrees tomorrow. " * 15] * 60)
     run_id, _ = run_agents(ctx)
     assert ctx.ledger.query("SELECT author FROM reports WHERE run_id=?", (run_id,)).author[0] == "template"
     assert "rejected" in set(ctx.ledger.query("SELECT status FROM llm_calls WHERE agent='report'").status)
@@ -145,6 +145,9 @@ def test_numbers_are_checked_against_the_right_metric(ctx):
     assert wrong_numbers("Winds of 40 km/h.", x) == ["40"]
     assert wrong_numbers("The AQI will hit 87.", x) == ["87"]
     assert wrong_numbers(template(x), x) == []
+    x["alerts"] = [{"message": "Advisory: unhealthy air expected, reaching about 87 AQI. Above the 101 limit. A heat index of 44.2 °C."}]
+    assert wrong_numbers("A high of 87 degrees.", x) == ["87"]            # an AQI in an alert is no excuse
+    assert wrong_numbers("It will feel like 44 degrees. The AQI may reach 87.", x) == []
 
 
 def test_grounded_report_is_published(ctx, monkeypatch):
@@ -179,10 +182,10 @@ def test_every_metric_has_a_hazard_rule_and_three_audiences():
 
 def test_alert_llm_must_answer_for_all_audiences(ctx, monkeypatch):
     from agentweather.agents import alert as alert_module
-    monkeypatch.setattr(alert_module, "detect", lambda f: detect(frame(aqi=160)))
+    monkeypatch.setattr(alert_module, "detect", lambda f, cuts=None: detect(frame(aqi=160)))
     a = detect(frame(aqi=160))[0]
     good = json.dumps({k: "Calm. " + v for k, v in alert_module.templates(a).items()})
-    fake_llm(monkeypatch, ["no json here", good, *["x"] * 9])
+    fake_llm(monkeypatch, ["no json here", good, *["x"] * 60])
     run_id, _ = run_agents(ctx)
     row = ctx.ledger.query("SELECT * FROM alerts WHERE run_id=?", (run_id,)).iloc[0]
     assert row.author.startswith("openai/") and "N95" in row.workers_message and "asthma" in row.sensitive_message
@@ -192,7 +195,7 @@ def test_alert_llm_must_answer_for_all_audiences(ctx, monkeypatch):
 def test_report_is_daily_or_after_a_new_alert(ctx, monkeypatch):
     from agentweather.agents import alert as alert_module
     hazards = [frame()]
-    monkeypatch.setattr(alert_module, "detect", lambda f: detect(hazards[0]))
+    monkeypatch.setattr(alert_module, "detect", lambda f, cuts=None: detect(hazards[0]))
     published = lambda: run_agents(ctx)[1]["report"]
     assert "first report" in published()["decision"]
     assert not published()["detail"]["published"]                       # same day, nothing new

@@ -51,19 +51,27 @@ UNITS = [(r"(?:°\s*C|degrees|°)", "temperature_c"), (r"(?:%|per\s?cent|percent
          (r"mm\b", "rain")]
 
 
+NUMBER_WITH = r"(\d+(?:\.\d+)?)(?:\s*(?:°\s*C?)?\s*(?:to|and|-|–)\s*(\d+(?:\.\d+)?))?\s*"
+AQI_NUMBER = r"(?:AQI|[Aa]ir quality index|[Aa]ir-quality index)\D{0,40}?(\d+)"
+
+
+def _with_unit(text: str, unit: str) -> str:
+    """Numbers in the text that carry this unit: "18°C", "18 to 27 degrees", "between 40 and 80 percent"."""
+    return " ".join(g for m in re.finditer(NUMBER_WITH + unit, text) for g in m.groups() if g)
+
+
 def wrong_numbers(text: str, x: dict) -> list[str]:
-    """Numbers the bulletin got wrong. A number with a unit must match a fact of that kind, so a
-    humidity of 87 cannot excuse 'a high of 87 degrees'."""
+    """Numbers the bulletin got wrong. A number with a unit must match a fact with that unit, in the
+    figures or in an alert, so a humidity or AQI of 87 cannot excuse 'a high of 87 degrees'."""
     alerts = " ".join(a["message"] for a in x["alerts"])
-    facts_by_kind = {k: json.dumps(x[k]) + " " + alerts for k in ("temperature_c", "wind_kmh", "rain")}
+    facts_by_kind = {k: json.dumps(x[k]) for k in ("temperature_c", "wind_kmh", "rain")}
     facts_by_kind["percent"] = json.dumps([x["humidity_percent"], x["rain"]["highest_hourly_chance_percent"]])
     wrong = ungrounded_numbers(text, json.dumps(x, ensure_ascii=False) + " 24")
     for unit, kind in UNITS:
-        # "18°C", "18 to 27 degrees", "between 40 and 80 percent"
-        for m in re.finditer(rf"(\d+(?:\.\d+)?)(?:\s*(?:°\s*C?)?\s*(?:to|and|-|–)\s*(\d+(?:\.\d+)?))?\s*{unit}", text):
-            wrong += ungrounded_numbers(" ".join(g for g in m.groups() if g), facts_by_kind[kind])
-    for m in re.finditer(r"(?:AQI|[Aa]ir quality index|[Aa]ir-quality index)\D{0,40}?(\d+)", text):
-        wrong += ungrounded_numbers(m[1], json.dumps(x["air_quality_index"]) + " " + alerts)
+        wrong += ungrounded_numbers(_with_unit(text, unit), facts_by_kind[kind] + " " + _with_unit(alerts, unit))
+    in_alerts = _with_unit(alerts, "AQI") + " " + " ".join(re.findall(r"above the (\d+) limit", alerts))
+    for value in re.findall(AQI_NUMBER, text):
+        wrong += ungrounded_numbers(value, json.dumps(x["air_quality_index"]) + " " + in_alerts)
     return sorted(set(wrong))
 
 
