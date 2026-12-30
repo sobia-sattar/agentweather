@@ -132,3 +132,9 @@ def test_rain_blend_is_dry_when_rain_is_unlikely(guided):
     o = guided.origins(*w["test"], 13)
     p, chance = model.predict(guided, o), model.chance.predict(guided, o)
     assert (p[chance < 0.15] == 0).all() and (p[chance >= 0.15] > 0).any()
+
+
+def test_rain_ties_go_to_the_lower_mean_error():
+    from agentweather.training import pick
+    scores = {"a": {"rmse": 0.4334, "mae": 0.059}, "b": {"rmse": 0.4346, "mae": 0.046}, "c": {"rmse": 0.46, "mae": 0.01}}
+    assert pick("precipitation", scores) == "b" and pick("temperature", scores) == "a"

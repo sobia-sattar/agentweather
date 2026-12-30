@@ -58,6 +58,16 @@ def primary(target: str, s: dict) -> float:
     return float("inf") if value is None else value
 
 
+def pick(target: str, validation: dict[str, dict]) -> str:
+    """Lowest validation score. For rain amounts a handful of storm hours decide RMSE, so models within
+    1 % of the best count as tied, and the one with the lowest mean error wins."""
+    best = min(validation, key=lambda n: primary(target, validation[n]))
+    if target != "precipitation" or validation[best]["mae"] is None:
+        return best
+    limit = 1.01 * primary(target, validation[best])
+    return min((n for n in validation if primary(target, validation[n]) <= limit), key=lambda n: validation[n]["mae"])
+
+
 def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, targets=None,
           include: set[str] | None = None) -> dict:
     cfg, registry = config()["training"], registry or ModelRegistry()
@@ -109,7 +119,7 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
                           **{m: s[m] for m in ("rmse", "mae", "r2", "brier", "n")}) for k, s in scores[name].items()]
         ledger.insert_many("model_performance", rows)
 
-        winner = min(scores, key=lambda n: primary(target, scores[n]["validation"]))
+        winner = pick(target, {n: s["validation"] for n, s in scores.items()})
         baseline = min((n for n in scores if FAMILIES[n] == "Baseline"),
                        key=lambda n: primary(target, scores[n]["validation"]))
         test_predictions[target] = preds[winner]["test"]

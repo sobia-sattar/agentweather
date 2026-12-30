@@ -49,8 +49,18 @@ One caveat: the truth for weather metrics comes from the same provider as the gu
 | Boosted trees | Histogram gradient boosting |
 | Guided | Ridge, logistic and boosting with forecast guidance |
 | Ensemble | Plain average of the random forest and the guided linear model |
+| AQI ensemble | The same idea, with the measured part of the 24-hour particle means as extra inputs |
+| Rain ensemble | Average of the blend and guided boosting, set to zero where the chance of rain is below 15% |
 | Statistical | SARIMAX (2,0,1)(0,1,1,24) |
 | Deep learning | LSTM in PyTorch, 72 hours of history |
+
+### Using how the AQI is computed
+
+The US index follows 24-hour mean PM2.5 and PM10. Rebuilding it from the stored particle data matches the reported AQI with a correlation of 0.99 in every year. The value five hours ahead therefore already contains 19 measured hours. The AQI ensemble receives that measured part, and its forest learns errors in proportion to how much of the mean is still open. On validation this lowered RMSE from about 8.9 to 8.6 and improved alerts. An event classifier trained directly on "AQI above 150" was also tried. It was no better than the ensemble, so it was left out.
+
+### Rain amount
+
+Only about 55 hours above 4 mm exist in 4.4 years of data, so storm amounts cannot be learned well from them. What could be fixed was drizzle: regression spreads small amounts over dry hours. The rain ensemble uses the rain-probability model to decide which hours are dry. On validation this cut the average error by about a fifth without losing accuracy on storms. The 15% limit was chosen on validation, where anything from 5% to 20% gave nearly the same score. A few storm hours decide RMSE, so rain models within 1% of the best count as tied and the lowest mean error wins. This rule was added after a run in which the drizzle-prone model won by 0.3%.
 
 Windows run in time order with a 24-hour gap: training, a one-year validation window, a one-year test window, and a 45-day gate. A full year is used so that both the monsoon and the smog season are scored.
 
@@ -66,7 +76,7 @@ Forecast ranges come from validation errors at each lead time. The share of test
 All agents exchange results through the Forecast Ledger, and every run records latency, attempts, status, decision and errors.
 
 - **Forecast** uses the production model for each metric. If one is missing or fails, that metric falls back to a baseline and the run is marked degraded.
-- **Alert** applies fixed thresholds to all six metrics: US EPA categories for AQI, WHO bands for UV, the US NWS heat index, Beaufort levels for wind and intensity classes for rain. Limits for cold, damp and very dry air are our own choices. Each alert speaks to the general public, sensitive groups and outdoor workers. Forecasts smooth out peaks, so an alert that waits for the forecast itself to pass a limit misses most events. For limits with enough past events, the alert triggers at a lower forecast value. That value is chosen on the validation year only, with misses and false alarms weighted equally for "likely" alerts and misses weighted more for "possible" ones. The LLM may reword an alert but cannot create, remove or regrade one.
+- **Alert** applies fixed thresholds to all six metrics: US EPA categories for AQI, WHO bands for UV, the US NWS heat index, Beaufort levels for wind and intensity classes for rain. Limits for cold, damp and very dry air are our own choices. Each alert speaks to the general public, sensitive groups and outdoor workers. Forecasts smooth out peaks, so an alert that waits for the forecast itself to pass a limit misses most events. For limits with enough past events, the alert triggers at a lower forecast value. That value is chosen on the validation year only, from the model that is really in production, with misses and false alarms weighted equally for "likely" alerts and misses weighted more for "possible" ones. The LLM may reword an alert but cannot create, remove or regrade one.
 - **Weather Report** publishes once a day and after a new alert. It asks the LLM for a bulletin from a JSON fact sheet. Every number is then checked against the facts for its unit, including numbers that appear only in alerts.
 - **Drift** compares the last 14 days with the same season in earlier years (PSI and KS) and live error with the usual validation error for the same time of year. Each event is logged with its score, limit and action, and new drift opens a GitHub issue for the team. It requests retraining when any metric's live error is 35% above expected, or when three or more inputs drift. One request is allowed per 20 hours.
 
@@ -95,6 +105,10 @@ For Groq, the Llama 3.3 70B model that many guides use was retired in August 202
 | Raw alert limits missed most unhealthy hours | Cut-offs chosen on validation, see RESULTS |
 | Guided models were judged on 10 months of data although they would run with three years | Rolling validation, which refits as time moves on |
 | The fact check accepted "87 degrees" because an AQI alert mentioned 87 | Numbers in alerts must match by unit too |
+| Alert limits were tuned for the newest winner even when the production model stayed | Limits now come from the production model |
+| A key added later would not have sent stored history or models to Hopsworks, and new columns would have been refused | First contact sends everything, and tables grow when a source is added |
+| The Hopsworks package was installed without its writers | `hopsworks[python]`, and our tables are tested against the real client's schema code |
+| GitHub had started no timed run, and the timer files were last committed under an account without access | The timers now belong to the repository owner, with four chances an hour. Surplus ones stop within seconds |
 | Hourly data commits would bloat the repository | A `state` branch that always holds one commit |
 | A weather API outage stopped the hourly run | Stored data up to 6 hours old is used, older data fails loudly |
 | Newest Hopsworks client does not support pandas 3 | pandas is pinned below 3 |
@@ -108,5 +122,5 @@ For Groq, the Llama 3.3 70B model that many guides use was retired in August 202
 - Drift limits for inputs are calibrated on past fortnights, which vary a lot. Small shifts will not trigger them.
 - No hour above 50 km/h wind occurred in the test year, so the wind alert is untested on real events.
 - SHAP explains the gradient boosting model. Where another model is in production, the dashboard says so.
-- GitHub schedules can start late, so an hourly run is not guaranteed on the minute.
+- GitHub starts timers late. A December 2026 analysis of 392 public workflows measured a median delay of over 8 hours ([source](https://dev.to/nsakenov/how-late-do-github-actions-cron-jobs-run-320c)). The dashboard shows the age of its forecast and warns after 3 hours.
 - Alerts are automated guidance and not official warnings.
