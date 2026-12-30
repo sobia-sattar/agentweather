@@ -75,6 +75,9 @@ def origin_features(inputs: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out, index=inputs.index)
 
 
+# US EPA breakpoints (2024) for 24-hour means in µg/m³
+INDEX_LIMITS = (0, 50, 100, 150, 200, 300, 500)
+PM_LIMITS = {"pm2_5": (0, 9, 35.4, 55.4, 125.4, 225.4, 325.4), "pm10": (0, 54, 154, 254, 354, 424, 604)}
 ALIGNED = {"aqi": ["aqi", "pm2_5"], "temperature": ["temperature", "dew_point"], "humidity": ["humidity", "temperature"],
            "precipitation": ["precipitation", "cloud_cover", "humidity"], "uv_index": ["uv_index", "cloud_cover"],
            "wind_speed": ["wind_speed", "pressure"], "wind_u": ["wind_u", "wind_speed"],
@@ -171,6 +174,27 @@ class Dataset:
         horizon = np.broadcast_to(np.arange(1, HORIZON + 1)[None, :, None], (len(origins), HORIZON, 1))
         cube = np.concatenate([base, aligned, cal, horizon], axis=2).astype(np.float32)
         return cube, [*self.features.columns, *a_names, *c_names, "horizon"]
+
+    def rolling_aqi(self, origins: np.ndarray) -> tuple[np.ndarray, list[str]]:
+        """The part of each future AQI value that is already measured: (origins, 24, k).
+
+        The US index is built from 24-hour mean PM2.5 and PM10. The mean for hour t+h covers 24-h hours up
+        to t, which are known, and h future hours, which are assumed to stay at a recent level here."""
+        o, h, out, index = np.asarray(origins), np.arange(1, HORIZON + 1), {}, {}
+        for var, limits in PM_LIMITS.items():
+            s = self.inputs[var].to_numpy(float)
+            total = np.concatenate([[0.0], np.nancumsum(s)])
+            known = total[o + 1][:, None] - total[o[:, None] + h - 23]
+            day, last6 = (((total[o + 1] - total[o + 1 - n]) / n)[:, None] for n in (24, 6))
+            means = {"now": (known + s[o][:, None] * h) / 24, "6h": (known + last6 * h) / 24}
+            out |= {f"{var}_known": known / 24, f"{var}_if_day": np.repeat(day, HORIZON, axis=1),
+                    **{f"{var}_if_{k}": v for k, v in means.items()}, f"{var}_kept_mean": known / np.maximum(24 - h, 1)}
+            for k, v in (*means.items(), ("day", day)):
+                index.setdefault(k, []).append(np.interp(v, limits, INDEX_LIMITS))
+        offset = self.inputs["aqi"].to_numpy(float)[o][:, None] - np.maximum(*index["day"])
+        out |= {f"aqi_if_{k}": np.maximum(*index[k]) + offset for k in ("now", "6h")}
+        out["aqi_index_offset"] = np.repeat(offset, HORIZON, axis=1)
+        return np.stack(list(out.values()), axis=-1).astype(np.float32), list(out)
 
     # -- weather-model guidance ----------------------------------------------
     def guidance_values(self, var: str, origins: np.ndarray) -> np.ndarray:

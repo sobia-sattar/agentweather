@@ -67,7 +67,8 @@ MODEL = {"persistence": "Persistence (baseline)", "seasonal_naive": "Same hour y
          "climatology": "Climatology (baseline)", "ridge": "Ridge regression", "logistic": "Logistic regression",
          "random_forest": "Random forest", "gradient_boosting": "Gradient boosting", "sarimax": "SARIMAX", "lstm": "LSTM",
          "guided_ridge": "Guided ridge", "guided_logistic": "Guided logistic", "guided_boosting": "Guided boosting",
-         "blend": "Blend (forest + guided)"}
+         "blend": "Blend (forest + guided)", "aqi_blend": "AQI blend (measured hours + guided)",
+         "rain_blend": "Rain blend (zero when rain is unlikely)"}
 COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 SEVERITY = {"Advisory": "warning", "Warning": "serious", "Severe": "critical", "Emergency": "critical"}
 

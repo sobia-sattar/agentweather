@@ -12,7 +12,8 @@ from agentweather.training import splits
 
 NAMES = [("rain_prob", "guided_boosting"), ("rain_prob", "guided_logistic"), ("temperature", "guided_ridge"),
          ("temperature", "guided_boosting"), ("wind_speed", "guided_ridge"), ("aqi", "guided_boosting"),
-         ("rain_prob", "blend"), ("aqi", "blend")]
+         ("rain_prob", "blend"), ("aqi", "blend"), ("aqi", "aqi_blend"),
+         ("precipitation", "rain_blend")]
 
 
 def make_guidance(inputs):
@@ -112,3 +113,22 @@ def test_rolling_validation_never_looks_ahead(data, ledger, state, monkeypatch):
     report = training.train(data, ledger, ModelRegistry(), ["temperature"], {"seasonal_naive"})
     assert len(checked) == 4 and all(last < first for last, first, _ in checked)      # 2 folds, test, gate
     assert checked[0][2] + checked[1][2] == report["origins"]["validation"]
+
+
+def test_measured_part_of_the_aqi_mean(guided):
+    """Worked out by hand: h hours ahead, the 24-hour mean still holds 24-h measured hours."""
+    t, h = 6000, 5
+    cube, names = guided.rolling_aqi(np.array([t]))
+    pm = guided.inputs["pm2_5"].to_numpy()
+    assert cube[0, h - 1, names.index("pm2_5_known")] == pytest.approx(pm[t + h - 23:t + 1].sum() / 24, rel=1e-5)
+    assert cube[0, h - 1, names.index("pm2_5_if_now")] == pytest.approx(
+        (pm[t + h - 23:t + 1].sum() + h * pm[t]) / 24, rel=1e-5)
+    assert cube[0, 23, names.index("pm2_5_known")] == 0
+
+
+def test_rain_blend_is_dry_when_rain_is_unlikely(guided):
+    w = splits(guided.index)
+    model = make("rain_blend", "precipitation").fit(guided, guided.origins(*w["train"], 3))
+    o = guided.origins(*w["test"], 13)
+    p, chance = model.predict(guided, o), model.chance.predict(guided, o)
+    assert (p[chance < 0.15] == 0).all() and (p[chance >= 0.15] > 0).any()
