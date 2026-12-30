@@ -514,7 +514,7 @@ def agents_page():
         if calls.empty:
             st.write("No LLM calls yet.")
         elif (calls.status == "skipped").all():
-            st.info(f"All {len(calls)} LLM requests were skipped: {calls.error.iloc[0]}. Alerts and reports use fixed templates until it is set.")
+            st.info(f"All {len(calls)} LLM requests were skipped: {calls.error.iloc[0]}. Alerts and reports use fixed templates until one is available.")
         else:
             t = calls[["called_at", "agent", "model", "status", "latency_ms", "tokens", "error"]].copy()
             t["called_at"], t["latency_ms"] = when(t.called_at), (t.latency_ms / 1000).round(2)

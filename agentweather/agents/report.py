@@ -12,7 +12,7 @@ import pandas as pd
 from ..config import config
 from ..hazards import HAZARDS, aqi_category
 from ..ledger import iso, now_utc
-from ..llm import ask, ungrounded_numbers
+from ..llm import ask, providers, ungrounded_numbers
 from .context import Context, clock, local
 
 REPORT_EVERY_HOURS = 24
@@ -94,11 +94,17 @@ def template(x: dict) -> str:
 
 
 def reason_to_publish(ctx: Context, run_id: str) -> str | None:
-    last = ctx.ledger.query("SELECT run_id, issued_at FROM reports ORDER BY issued_at DESC, rowid DESC LIMIT 1")
+    last = ctx.ledger.query("SELECT run_id, issued_at, author FROM reports ORDER BY issued_at DESC, rowid DESC LIMIT 1")
     if last.empty:
         return "first report"
     if pd.Timestamp(last.issued_at[0]) <= pd.Timestamp(now_utc()) - pd.Timedelta(hours=REPORT_EVERY_HOURS):
         return "daily report due"
+    if last.author[0] == "template" and providers():
+        since = iso(pd.Timestamp(now_utc()) - pd.Timedelta(hours=6))
+        tried = ctx.ledger.query("SELECT COUNT(*) n FROM llm_calls WHERE agent='report' AND status!='skipped' AND called_at>=?",
+                                 (since,)).n[0]
+        if not tried:
+            return "a language model is available again"
     kinds = lambda r: set(ctx.ledger.query("SELECT hazard, severity, certainty FROM alerts WHERE run_id=?", (r,))
                           .itertuples(index=False, name=None))
     new = kinds(run_id) - kinds(last.run_id[0])

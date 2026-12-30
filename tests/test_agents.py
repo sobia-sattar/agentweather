@@ -227,3 +227,11 @@ def test_local_model_takes_over_and_is_told_what_was_wrong(ledger, monkeypatch):
     assert out == ("fine", "qwen2.5:3b") and sent[0][0] == "http://localhost:11434/v1/chat/completions"
     assert "99 is not in the facts" in sent[1][1]["messages"][-1]["content"] and "reasoning_effort" not in sent[0][1]
     assert list(ledger.query("SELECT status FROM llm_calls ORDER BY id").status) == ["rejected", "ok"]
+
+
+def test_template_report_is_upgraded_once_a_model_is_available(ctx, monkeypatch):
+    run_agents(ctx)
+    assert not run_agents(ctx)[1]["report"]["detail"]["published"]
+    fake_llm(monkeypatch, ["useless"] * 60)
+    assert "language model is available" in run_agents(ctx)[1]["report"]["decision"]
+    assert not run_agents(ctx)[1]["report"]["detail"]["published"]          # failed again: wait, do not loop
