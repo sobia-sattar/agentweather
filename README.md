@@ -9,7 +9,7 @@
 ```
 Open-Meteo (hourly history + recent) ─┐
 OpenWeather (current conditions) ─────┼─> quality checks ─> feature store ─> training ─> model registry
-AQICN (current AQI) ──────────────────┘        (Parquet, mirrored to Hopsworks)              │
+AQICN (current AQI) ──────────────────┘    (Parquet, copied to Hopsworks if set)             │
                                                                                              v
 dashboard <── Forecast Ledger (SQLite) <── Forecast ─> Alert ─> Report ─> Drift ─> retrain when needed
 ```
@@ -56,10 +56,12 @@ No key is needed for training or forecasting. Put keys in `.env` locally and in 
 
 | Name | Free account | Without it |
 | --- | --- | --- |
-| `GROQ_API_KEY` | https://console.groq.com | Alerts and reports use fixed templates |
+| `GROQ_API_KEY` | https://console.groq.com | Alerts and reports are written by a small open model on GitHub's machine, or by templates |
 | `OPENWEATHER_API_KEY` | https://openweathermap.org/api | Current conditions come from Open-Meteo |
 | `AQICN_TOKEN` | https://aqicn.org/data-platform/token/ | Current AQI comes from Open-Meteo |
 | `HOPSWORKS_API_KEY`, `HOPSWORKS_PROJECT` | https://www.hopsworks.ai | Feature store and registry stay local. Also run `pip install -r requirements-hopsworks.txt` |
+
+To use a local model on your own computer, install [Ollama](https://ollama.com), run `ollama pull qwen2.5:3b` and set `LOCAL_LLM_URL=http://localhost:11434/v1` in `.env`.
 
 ## Automation
 
@@ -74,7 +76,7 @@ State (data, models, ledger) lives on a `state` branch that always holds one com
 
 ## Deploy the dashboard
 
-On https://share.streamlit.io choose this repository, main file `dashboard/app.py`, Python 3.12, and add this secret:
+On https://share.streamlit.io choose this repository, main file `dashboard/app.py`, Python 3.12 or later, and add this secret:
 
 ```toml
 AGENTWEATHER_REPO = "sobia-sattar/agentweather"

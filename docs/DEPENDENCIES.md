@@ -42,10 +42,11 @@ The hosted dashboard installs only `dashboard/requirements.txt` (no ML framework
 
 | Service | Key | Needed for |
 | --- | --- | --- |
-| Open-Meteo | None | Hourly history and recent hours |
+| Open-Meteo | None | Hourly history, recent hours and archived weather-model forecasts |
 | OpenWeather | `OPENWEATHER_API_KEY` | Current conditions, pollutant history |
 | AQICN | `AQICN_TOKEN` | Station AQI |
 | Groq | `GROQ_API_KEY` | Alert and report wording |
+| Ollama with `qwen2.5:3b` | None | Alert and report wording without Groq. The GitHub jobs install it (about 2 GB) |
 | Hopsworks | `HOPSWORKS_API_KEY`, `HOPSWORKS_PROJECT` | Feature Store and Model Registry |
-| GitHub Actions | Built-in token | Automation |
+| GitHub Actions | Built-in token | Automation. The dashboard check also installs Playwright |
 | Streamlit Community Cloud | GitHub sign-in | Public dashboard |
