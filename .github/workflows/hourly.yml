@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: "12 * * * *"      # off the hour, when GitHub's scheduler is less busy
   workflow_dispatch:
+    inputs:
+      drill:
+        description: Test the drift alarm (alert the team and start training) without real drift
+        type: boolean
+        default: false
 permissions: {contents: write, actions: write, issues: write}
 concurrency: {group: agentweather-state, cancel-in-progress: false}
 jobs:
@@ -40,12 +45,12 @@ jobs:
         if: always() && hashFiles('state/ledger.db') != ''
         run: scripts/state.sh push
       - name: Retrain because drift was detected
-        if: steps.run.outputs.retrain == 'true'
-        run: gh workflow run train.yml -f reason=drift
+        if: steps.run.outputs.retrain == 'true' || inputs.drill
+        run: gh workflow run train.yml -f reason=${{ inputs.drill && 'drill' || 'drift' }}
       - name: Alert the team about drift
-        if: steps.run.outputs.drift == 'true'
+        if: steps.run.outputs.drift == 'true' || inputs.drill
         env:
-          MESSAGE: ${{ steps.run.outputs.drift_message }}
+          MESSAGE: ${{ inputs.drill && 'DRILL, not real drift: testing that the team is told and training starts.' || steps.run.outputs.drift_message }}
         run: |
           scripts/notify.sh "Drift detected" "$MESSAGE"
       - name: Report failure
