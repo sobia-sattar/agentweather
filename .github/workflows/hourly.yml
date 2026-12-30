@@ -50,7 +50,7 @@ jobs:
       - name: Alert the team about drift
         if: steps.run.outputs.drift == 'true' || inputs.drill
         env:
-          MESSAGE: ${{ inputs.drill && 'DRILL, not real drift: testing that the team is told and training starts.' || steps.run.outputs.drift_message }}
+          MESSAGE: ${{ inputs.drill && 'DRILL, not real drift. Testing that the team is told and training starts.' || steps.run.outputs.drift_message }}
         run: |
           scripts/notify.sh "Drift detected" "$MESSAGE"
       - name: Report failure
