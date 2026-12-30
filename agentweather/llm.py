@@ -15,10 +15,21 @@ from .ledger import Ledger, iso, now_utc
 NUMBER = re.compile(r"(?<![A-Za-z])\d+(?:[.,]\d+)?")
 
 
+def providers() -> list[dict]:
+    """Groq when a key is set, then a local open model when LOCAL_LLM_URL points at one (Ollama)."""
+    cfg, out = config()["llm"], []
+    if secret("GROQ_API_KEY"):
+        out += [{**cfg["groq"], "model": m, "key": secret("GROQ_API_KEY"), "extra": {"reasoning_effort": "low"}}
+                for m in cfg["groq"]["models"]]
+    if secret("LOCAL_LLM_URL"):
+        out.append({**cfg["local"], "base_url": secret("LOCAL_LLM_URL").rstrip("/"), "key": "local", "extra": {}})
+    return out
+
+
 def ask(ledger: Ledger, run_id: str, agent: str, system: str, user: str, check=None, max_tokens: int = 1500,
         attempts: int = 2) -> tuple[str, str] | None:
-    """`check(text)` returns a problem description or None. A rejected answer is logged and never used."""
-    cfg, key = config()["llm"], secret("GROQ_API_KEY")
+    """`check(text)` returns a problem description or None. A rejected answer is logged, never used, and the
+    model is told what was wrong before it tries again."""
     prompt = f"[system]\n{system}\n\n[user]\n{user}"
 
     def record(model, response, status, started, tokens=None, error=None):
@@ -26,24 +37,25 @@ def ask(ledger: Ledger, run_id: str, agent: str, system: str, user: str, check=N
                       response=response, status=status, latency_ms=(time.perf_counter() - started) * 1000,
                       tokens=tokens, error=error)
 
-    if not key:
-        record(None, None, "skipped", time.perf_counter(), error="GROQ_API_KEY is not set")
+    available = providers()
+    if not available:
+        record(None, None, "skipped", time.perf_counter(), error="no LLM: set GROQ_API_KEY or LOCAL_LLM_URL")
         return None
-    for model in cfg["models"]:
+    for p in available:
+        model = p["model"]
         used = int(ledger.query("SELECT COUNT(*) n FROM llm_calls WHERE model=? AND called_at>=?",
                                 (model, f"{now_utc():%Y-%m-%d}")).n[0])
-        if used >= cfg["daily_request_budget"]:
+        if used >= p["daily_request_budget"]:
             record(None, None, "skipped", time.perf_counter(), error=f"daily budget reached for {model}")
             continue
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         for attempt in range(1, attempts + 1):
             started = time.perf_counter()
             try:
-                resp = requests.post(f"{cfg['base_url']}/chat/completions", timeout=cfg["timeout_seconds"],
-                                     headers={"Authorization": f"Bearer {key}"},
+                resp = requests.post(f"{p['base_url']}/chat/completions", timeout=p["timeout_seconds"],
+                                     headers={"Authorization": f"Bearer {p['key']}"},
                                      json={"model": model, "temperature": 0.3, "max_completion_tokens": max_tokens,
-                                           "reasoning_effort": "low",
-                                           "messages": [{"role": "system", "content": system},
-                                                        {"role": "user", "content": user}]})
+                                           "messages": messages, **p["extra"]})
                 if not resp.ok:
                     record(model, resp.text[:500], "error", started, error=f"HTTP {resp.status_code}")
                     if resp.status_code not in (408, 429, 500, 502, 503, 504):
@@ -61,6 +73,8 @@ def ask(ledger: Ledger, run_id: str, agent: str, system: str, user: str, check=N
             record(model, text, "rejected" if problem else "ok", started, tokens, problem)
             if not problem:
                 return text, model
+            messages = messages[:2] + [{"role": "assistant", "content": text}, {
+                "role": "user", "content": f"That was rejected: {problem}. Write it again and fix this. Return only the text."}]
     return None
 
 

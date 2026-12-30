@@ -205,3 +205,25 @@ def test_report_is_daily_or_after_a_new_alert(ctx, monkeypatch):
     with ctx.ledger.connect() as db:
         db.execute("UPDATE reports SET issued_at='2020-01-01T00:00:00Z'")
     assert "daily report due" in published()["decision"]
+
+
+def test_local_model_takes_over_and_is_told_what_was_wrong(ledger, monkeypatch):
+    sent = []
+    replies = ["too hot: 99", "fine"]
+
+    class Reply:
+        ok, status_code, headers, text = True, 200, {}, ""
+
+        def json(self):
+            return {"choices": [{"message": {"content": replies.pop(0)}}]}
+
+    def post(url, json=None, **_):
+        sent.append((url, json))
+        return Reply()
+    monkeypatch.setattr(llm.requests, "post", post)
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("LOCAL_LLM_URL", "http://localhost:11434/v1/")
+    out = llm.ask(ledger, "r", "report", "s", "u", lambda t: "99 is not in the facts" if "99" in t else None)
+    assert out == ("fine", "qwen2.5:3b") and sent[0][0] == "http://localhost:11434/v1/chat/completions"
+    assert "99 is not in the facts" in sent[1][1]["messages"][-1]["content"] and "reasoning_effort" not in sent[0][1]
+    assert list(ledger.query("SELECT status FROM llm_calls ORDER BY id").status) == ["rejected", "ok"]

@@ -36,10 +36,15 @@ drift:
   retrain_cooldown_hours: 20
 
 llm:
-  base_url: https://api.groq.com/openai/v1
-  models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]   # tried in order
-  daily_request_budget: 90      # Groq's published limit is 100 a day per model
-  timeout_seconds: 40
+  groq:
+    base_url: https://api.groq.com/openai/v1
+    models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]   # tried in order
+    daily_request_budget: 90    # Groq's published limit is 100 a day per model
+    timeout_seconds: 40
+  local:                        # used when LOCAL_LLM_URL is set, e.g. http://localhost:11434/v1 (Ollama)
+    model: qwen2.5:3b
+    daily_request_budget: 500
+    timeout_seconds: 300
 
 ledger:
   forecast_retention_days: 120
