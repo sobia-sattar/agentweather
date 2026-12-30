@@ -31,9 +31,16 @@ def hopsworks_project():
     except ImportError:
         log.warning("HOPSWORKS_API_KEY is set but the client is missing: pip install -r requirements-hopsworks.txt")
         return None
-    if not secret("HOPSWORKS_PROJECT"):
-        os.environ.pop("HOPSWORKS_PROJECT", None)      # GitHub sets unset secrets to "", which the client takes as a name
-    return hopsworks.login(api_key_value=secret("HOPSWORKS_API_KEY"), project=secret("HOPSWORKS_PROJECT"))
+    name = secret("HOPSWORKS_PROJECT")
+    # GitHub passes an unset secret as "", which the client would take as a project name
+    os.environ.pop("HOPSWORKS_PROJECT", None)
+    try:
+        return hopsworks.login(api_key_value=secret("HOPSWORKS_API_KEY"), project=name)
+    except Exception:
+        if not name:
+            raise
+        log.warning("Hopsworks project from HOPSWORKS_PROJECT not found, trying the account's only project")
+        return hopsworks.login(api_key_value=secret("HOPSWORKS_API_KEY"))
 
 
 class FeatureStore:
