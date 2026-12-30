@@ -11,6 +11,7 @@ import joblib
 from .config import state_dir
 from .features import FEATURE_VERSION
 from .store import hopsworks_project
+from .util import read_json, write_json
 
 log = logging.getLogger(__name__)
 KEEP_VERSIONS = 3
@@ -62,24 +63,34 @@ class ModelRegistry:
         self._push(target, path, meta)
         return meta
 
+    def sync(self) -> dict[str, bool]:
+        """Push every champion that Hopsworks does not have yet, such as those trained before the key was set."""
+        sent = read_json(state_dir() / "hopsworks_sync.json", {})
+        return {t: sent.get(f"model:{t}") == v or self._push(t, self.dir / t / f"v{v}", self.meta(t))
+                for t, v in self.champions().items()}
+
     def _point(self, target, version):
         tmp = self.pointer.with_suffix(".tmp")
         tmp.write_text(json.dumps({**self.champions(), target: version}, indent=1))
         tmp.replace(self.pointer)
 
     # -- Hopsworks ---------------------------------------------------------
-    def _push(self, target: str, path: Path, meta: dict) -> None:
+    def _push(self, target: str, path: Path, meta: dict) -> bool:
         try:
             project = hopsworks_project()
             if project is None:
-                return
+                return False
             metrics = {k: float(v) for k, v in meta.get("gate", {}).items() if isinstance(v, (int, float))}
             project.get_model_registry().python.create_model(
                 name=f"agentweather_{target}", metrics=metrics,
                 description=f"{meta['family']} ({meta['model']}), trained to {meta['trained_to']}").save(
                 str(path), keep_original_files=True)
+            mark_file = state_dir() / "hopsworks_sync.json"
+            write_json(mark_file, {**read_json(mark_file, {}), f"model:{target}": meta["version"]})
+            return True
         except Exception as exc:
             log.warning("Hopsworks registry push of %s failed: %s", target, exc)
+            return False
 
     def _pull(self, target: str) -> None:
         """Only promoted models are ever pushed, so the newest version is the champion."""
