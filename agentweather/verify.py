@@ -11,7 +11,7 @@ import joblib
 import numpy as np
 
 from . import sources
-from .config import secret, state_dir
+from .config import config, secret, state_dir
 from .features import Dataset
 from .ledger import Ledger, iso, now_utc
 from .llm import ask
@@ -74,6 +74,10 @@ def _aqicn(ledger: Ledger) -> dict[str, str]:
     out = {"stations": f"{len(stations)} within {sources.STATION_KM} km" + "".join(
         f"; {s['place']} ({s['km']:g} km, last seen {s['observed_at']}, AQI {s['aqi'] if s['aqi'] is not None else 'none'})"
         for s in stations[:5])}
+    named = sources._aqicn("search/", {"keyword": config()["city"]["name"]}, ledger)
+    out["name search"] = "; ".join(f"{r['station']['name']} (AQI {r.get('aqi')}, last seen {r['time'].get('stime') or 'never'}, "
+                                   f"{sources.distance_km(config()['city']['latitude'], config()['city']['longitude'], *r['station']['geo']):.0f} km)"
+                                   for r in named[:6]) or "no station carries the city's name"
     now = sources.fetch_aqicn(ledger)
     out["current"] = f"AQI {now['aqi']:.0f} at {now['place']}, {now['km']:g} km away, {now['observed_at']}" if now else \
         f"no station in the city has reported in the last {sources.STATION_HOURS} hours, so AQI comes from CAMS"
