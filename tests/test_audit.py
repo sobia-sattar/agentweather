@@ -1,6 +1,7 @@
 """Checks added by the final audit."""
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -8,6 +9,7 @@ import pytest
 
 from agentweather import registry as registry_module
 from agentweather import store as store_module
+from agentweather import verify as verify_module
 from agentweather.agents.alert import alert
 from agentweather.agents.context import Context
 from agentweather.agents.drift import drift
@@ -105,6 +107,8 @@ print('ok')"""
 
 class FakeHopsworks:
     """In-memory stand-in with the client's method names. Proves our calls, not the service."""
+    name = "stand-in"
+
     def __init__(self, tmp):
         self.groups, self.models, self.tmp, self.python = {}, {}, tmp, self
 
@@ -114,9 +118,23 @@ class FakeHopsworks:
         box, outer = self.groups, self
 
         class Group:
+            id = 1 if name in box else None
+
+            @property
+            def columns(self):
+                return [SimpleNamespace(name=c, type="double" if t == "float64" else "string" if t == "string" else "other")
+                        for c, t in box[name].dtypes.items()]
+
+            def append_features(self, features):
+                for f in features:
+                    box[name][f.name] = float("nan") if f.type == "double" else pd.NA
+
             def insert(self, df, write_options=None):
                 assert {primary_key[0], event_time} <= set(df)
-                box[name] = pd.concat([box[name], df]) if name in box and "logs" in name else df
+                assert name not in box or set(df) == set(box[name]), "columns do not match the table"
+                key = [*primary_key, event_time]
+                old = [box[name]] if name in box else []
+                box[name] = pd.concat([*old, df]).drop_duplicates(key, keep="last")
 
             def read(self):
                 return box[name].copy()
@@ -133,7 +151,7 @@ class FakeHopsworks:
                 shutil.copytree(path, outer.tmp / name)
                 outer.models[name] = self
 
-            def download(self):
+            def download(self, local_path=None):
                 return str(outer.tmp / name)
         return Model()
 
@@ -154,6 +172,53 @@ def test_hopsworks_round_trip(data, raw, tmp_path, monkeypatch):
     restored = ModelRegistry().load("temperature")
     o = np.array([5000])
     np.testing.assert_allclose(restored.predict(data, o), model.predict(data, o))
+
+
+def test_a_key_added_later_sends_history_models_and_new_columns(data, raw, state, monkeypatch, tmp_path):
+    from agentweather import pipeline
+    store, book = FeatureStore(), Ledger()
+    store.upsert("observations", raw)                                     # no key yet: local only
+    ModelRegistry().register("temperature", make("ridge", "temperature").fit(data, data.origins(step=50)),
+                             {"trained_to": "x", "gate": {"rmse": 1.0}})
+    fake = FakeHopsworks(tmp_path / "remote")
+    for module in (store_module, registry_module, verify_module):
+        monkeypatch.setattr(module, "hopsworks_project", lambda: fake)
+    store.upsert("observations", raw.iloc[-48:])                          # first hourly run with the key
+    assert len(store.read_remote("observations")) == len(raw)
+    store.upsert("observations", raw.iloc[-48:].assign(ow_pm2_5=40.0))    # a second source is connected
+    back = store.read_remote("observations")
+    assert back.ow_pm2_5.notna().sum() == 48 and len(back) == len(raw)
+    store.upsert("guidance", raw[["temperature"]].rename(columns={"temperature": "temperature_d1"}))
+    trained, source = pipeline.training_dataset(store, pipeline.build_dataset(store))
+    assert source == "Hopsworks Feature Store" and len(trained.index) == len(raw)
+    store.upsert("features", data.features)
+    run = book.start_run("agents")
+    forecast(Context(data, book, ModelRegistry()), run)
+    book.insert("llm_calls", run_id=run, agent="report", called_at=iso(raw.index[-1]), status="ok")
+    detail = verify_module._hopsworks(store, book, ModelRegistry(), data)
+    assert "same forecast" in detail["model registry"] and "24 rows" in detail["feature group forecasts"]
+    assert ModelRegistry().sync() == {"temperature": True} and fake.models["agentweather_temperature"].version == 1
+
+
+def test_our_tables_fit_the_real_hopsworks_client(raw, data, state):
+    """The real client's own schema code accepts every table, without contacting the service."""
+    engine = pytest.importorskip("hsfs.engine.python").Engine()
+    seen = {}
+
+    class Group:
+        id, columns = None, []
+
+        def insert(self, df, write_options=None):
+            clean = engine._convert_to_default_dataframe(df)
+            seen["schema"] = {f.name: f.type for f in engine._parse_schema_feature_group(clean, "DELTA")}
+    book = Ledger()
+    run = book.start_run("agents")
+    forecast(Context(data, book, ModelRegistry()), run)
+    for frame in (raw, data.features, book.query("SELECT * FROM forecasts")):
+        frame = frame.assign(city="Karachi", event_time=pd.Timestamp.now(tz="UTC"))
+        FeatureStore._insert(Group(), frame)
+        assert len(seen["schema"]) == frame.shape[1] and seen["schema"]["event_time"] == "timestamp"
+        assert set(seen["schema"].values()) <= {"double", "bigint", "string", "timestamp"}
 
 
 def test_hopsworks_outage_does_not_stop_the_pipeline(raw, state, monkeypatch):

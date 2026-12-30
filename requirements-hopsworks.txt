@@ -1,2 +1,2 @@
-# Only needed when HOPSWORKS_API_KEY is set.
-hopsworks>=5.3,<6
+# Only needed when HOPSWORKS_API_KEY is set. The python extra brings the Delta and Kafka writers.
+hopsworks[python]>=5.3,<6

@@ -1,4 +1,4 @@
-"""python -m agentweather <backfill | train | hourly | replay | results | eda | ready | status>"""
+"""python -m agentweather <backfill | train | hourly | replay | results | eda | verify | ready | status>"""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,7 @@ from .agents.context import Context
 from .agents.graph import run_agents
 from .config import TARGETS, state_dir
 from .ledger import Ledger
-from .pipeline import backfill, build_dataset, ingest, replay
+from .pipeline import backfill, build_dataset, ingest, replay, training_dataset
 from .registry import ModelRegistry
 from .store import FeatureStore
 
@@ -35,6 +35,7 @@ def main(argv=None) -> None:
     r.add_argument("--days", type=int, default=14)
     sub.add_parser("results", help="write docs/RESULTS.md from stored results")
     sub.add_parser("eda", help="write docs/EDA.md and its figures")
+    sub.add_parser("verify", help="test every connected service with real operations")
     sub.add_parser("ready", help="exit 0 when every target has a usable model")
     sub.add_parser("status", help="show the latest run")
     args = parser.parse_args(argv)
@@ -61,13 +62,15 @@ def run(args) -> None:
     elif args.command == "train":
         from .training import train
         data = build_dataset(store) if args.no_ingest else ingest(store, ledger)[0]
+        data, source = training_dataset(store, data)
+        print(f"Training data from the {source}")
         run_id = ledger.start_run("training")
         try:
             result = train(data, ledger, registry, args.targets, set(args.models) if args.models else None)
         except BaseException as exc:
             ledger.finish_run(run_id, "failed", {"error": str(exc)[:300]})
             raise
-        ledger.finish_run(run_id, "ok", {"training_id": result["training_id"]})
+        ledger.finish_run(run_id, "ok", {"training_id": result["training_id"], "data_source": source})
         store.mirror_logs(ledger)
         for name, r in result["targets"].items():
             print(f"{name:14} {r['winner']:18} promoted={r['gate']['promoted']} ({r['gate']['reason']})")
@@ -81,6 +84,7 @@ def run(args) -> None:
             return {"training_id": train(data, ledger, registry)["training_id"]}
         run_id, outcomes = run_agents(Context(data, ledger, registry, station, new_report=args.new_report),
                                       retrain if args.retrain == "local" else None)
+        store.sync(), registry.sync()
         store.mirror_logs(ledger)
         ledger.prune()
         print(json.dumps({"run_id": run_id, **{k: [v["status"], v["decision"]] for k, v in outcomes.items()}}, indent=1))
@@ -93,6 +97,10 @@ def run(args) -> None:
         failed = [k for k, v in outcomes.items() if v["status"] == "failed"]
         if failed:
             raise SystemExit(f"Agents failed: {', '.join(failed)}")
+    elif args.command == "verify":
+        from .verify import verify
+        checks = verify(store, ledger, registry, build_dataset(store))
+        raise SystemExit(1 if any(s["status"] == "failed" for s in checks["services"].values()) else 0)
     elif args.command == "ready":
         missing = [t for t in TARGETS if not registry.usable(t)]
         print(f"No usable model for: {', '.join(missing)}" if missing else "All models ready")

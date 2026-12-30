@@ -1,0 +1,38 @@
+name: Check connected services
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "25 6 * * 1"      # weekly
+permissions: {contents: write, issues: write}
+concurrency: {group: agentweather-state, cancel-in-progress: false}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+      AQICN_TOKEN: ${{ secrets.AQICN_TOKEN }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+      HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12", cache: pip}
+      - name: Install
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+          if [ -n "$HOPSWORKS_API_KEY" ]; then pip install -r requirements-hopsworks.txt; fi
+      - name: Restore state
+        run: scripts/state.sh pull
+      - name: Write, read back and compare
+        run: python -m agentweather verify
+      - name: Publish state
+        if: always() && hashFiles('state/ledger.db') != ''
+        run: scripts/state.sh push
+      - name: Report failure
+        if: failure()
+        run: |
+          scripts/notify.sh "Pipeline failure: $GITHUB_WORKFLOW" "A connected service failed its check. See the logs."

@@ -45,17 +45,22 @@ class FeatureStore:
         if self._path(name).exists():
             return pd.read_parquet(self._path(name))
         try:
-            group = self._group(name)
-            if group is None:
-                return None
-            df = group.read()
-            df = df.set_index(pd.to_datetime(df.pop("event_time"), utc=True).rename("time")).sort_index()
-            df = df.drop(columns=["city"], errors="ignore")
-            df.to_parquet(self._path(name))
+            df = self.read_remote(name)
+            if df is not None:
+                df.to_parquet(self._path(name))
             return df
         except Exception as exc:
             log.warning("Hopsworks read of %s failed: %s", name, exc)
             return None
+
+    def read_remote(self, name: str) -> pd.DataFrame | None:
+        """The copy in Hopsworks, or None without a key."""
+        group = self._group(name)
+        if group is None:
+            return None
+        df = group.read()
+        df = df.set_index(pd.to_datetime(df.pop("event_time"), utc=True).rename("time")).sort_index()
+        return df.drop(columns=["city"], errors="ignore")
 
     def upsert(self, name: str, new: pd.DataFrame) -> pd.DataFrame:
         """New rows win over old rows at the same hour, except where the new value is missing."""
@@ -88,15 +93,14 @@ class FeatureStore:
                 times = pd.to_datetime(df[when], utc=True)
                 ids = table + "-" + df.row_no.astype(str)
                 if table == "forecasts":
-                    self._log_group(project, "forecasts", "Forecast Ledger: every forecast issued").insert(
-                        df.drop(columns=["row_no", when]).assign(log_id=ids, event_time=times),
-                        write_options={"wait_for_job": False})
+                    self._insert(self.log_group(project, "forecasts", "Forecast Ledger: every forecast issued"),
+                                 df.drop(columns=["row_no", when]).assign(log_id=ids, event_time=times))
                 else:
                     logs.append(pd.DataFrame({"log_id": ids, "event_time": times, "log": table,
                                               "payload": [r.to_json() for _, r in df.iterrows()]}))
             if logs:
-                self._log_group(project, "logs", "Agent, LLM, failure, drift, alert and report logs").insert(
-                    pd.concat(logs, ignore_index=True), write_options={"wait_for_job": False})
+                self._insert(self.log_group(project, "logs", "Agent, LLM, failure, drift, alert and report logs"),
+                             pd.concat(logs, ignore_index=True))
             write_json(mark_file, marks)
             return sent
         except Exception as exc:
@@ -104,13 +108,13 @@ class FeatureStore:
             return 0
 
     @staticmethod
-    def _log_group(project, name, description):
+    def log_group(project, name, description=None):
         return project.get_feature_store().get_or_create_feature_group(
             name=f"agentweather_{name}", version=1, description=description, primary_key=["log_id"],
             event_time="event_time", online_enabled=False)
 
     # -- Hopsworks ---------------------------------------------------------
-    def _group(self, name: str, frame: pd.DataFrame | None = None):
+    def _group(self, name: str):
         project = hopsworks_project()
         if project is None:
             return None
@@ -118,15 +122,47 @@ class FeatureStore:
             name=f"agentweather_{name}", version=1, description=FEATURE_GROUPS[name],
             primary_key=["city"], event_time="event_time", online_enabled=False)
 
-    def _mirror(self, name: str, frame: pd.DataFrame) -> None:
+    def _mirror(self, name: str, frame: pd.DataFrame) -> bool:
+        """Copy the changed hours. The first successful copy sends everything stored so far, so a key
+        added later still gets the full history."""
         try:
             group = self._group(name)
             if group is None:
-                return
-            out = frame.copy()
-            out.columns = [c.lower() for c in out.columns]
+                return False
+            mark_file, key = state_dir() / "hopsworks_sync.json", f"history:{name}"
+            first = not read_json(mark_file, {}).get(key)
+            out = pd.read_parquet(self._path(name)) if first else frame.copy()
             out.insert(0, "event_time", out.index)
             out.insert(0, "city", config()["city"]["name"])
-            group.insert(out.reset_index(drop=True), write_options={"wait_for_job": False})
+            self._insert(group, out.reset_index(drop=True))
+            if first:
+                write_json(mark_file, {**read_json(mark_file, {}), key: len(out)})
+            return True
         except Exception as exc:       # a mirror outage must not stop the hourly run
             log.warning("Hopsworks write of %s failed: %s", name, exc)
+            return False
+
+    def sync(self) -> dict[str, bool]:
+        """Send every stored table that Hopsworks does not have yet."""
+        marks = read_json(state_dir() / "hopsworks_sync.json", {})
+        return {name: bool(marks.get(f"history:{name}")) or self._mirror(name, pd.read_parquet(self._path(name)))
+                for name in FEATURE_GROUPS if self._path(name).exists()}
+
+    @staticmethod
+    def _insert(group, frame: pd.DataFrame) -> None:
+        """Hopsworks fixes a table's columns when it is created, and refuses columns without a type."""
+        frame = frame.rename(columns=str.lower)
+        for c in frame.columns[frame.dtypes == object]:
+            frame[c] = frame[c].astype("string")
+        known = {f.name: f.type for f in group.columns or []} if getattr(group, "id", None) else None
+        if known:
+            added = [c for c in frame if c not in known]
+            if added:                  # a second source was connected later
+                from hsfs.feature import Feature
+                group.append_features([Feature(c, type="string" if frame[c].dtype == "string" else "double") for c in added])
+            for c, kind in known.items():
+                if c not in frame:
+                    frame[c] = pd.NA if kind == "string" else float("nan")
+                if kind in ("double", "string"):
+                    frame[c] = frame[c].astype("float64" if kind == "double" else "string")
+        group.insert(frame, write_options={"wait_for_job": False})

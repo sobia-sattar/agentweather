@@ -22,12 +22,30 @@ MAX_STALE_HOURS = 6          # beyond this a forecast from stored data would mis
 
 
 def build_dataset(store: FeatureStore) -> Dataset:
-    raw = store.read("observations")
+    return _build(store.read("observations"), store.read("guidance"))
+
+
+def training_dataset(store: FeatureStore, local: Dataset) -> tuple[Dataset, str]:
+    """Training reads features and targets from Hopsworks when it is connected and up to date."""
+    try:
+        raw = store.read_remote("observations")
+        if raw is None:
+            return local, "local store"
+        data = _build(raw, store.read_remote("guidance"))
+        if data.index[0] <= local.index[0] and data.index[-1] >= local.index[-1]:
+            return data, "Hopsworks Feature Store"
+        log.warning("Hopsworks holds %s to %s, behind the local store", data.index[0], data.index[-1])
+    except Exception as exc:
+        log.warning("Hopsworks read failed, training from the local store: %s", exc)
+    return local, "local store"
+
+
+def _build(raw: pd.DataFrame | None, guidance: pd.DataFrame | None) -> Dataset:
     if raw is None:
         raise SystemExit("No observations yet. Run: python -m agentweather backfill")
     inputs, truth, quality = prepare(raw)
     write_json(state_dir() / "data_quality.json", quality.to_dict())
-    return Dataset.build(inputs, truth, store.read("guidance"))
+    return Dataset.build(inputs, truth, guidance)
 
 
 def backfill(store: FeatureStore, ledger: Ledger, start: str | None = None) -> Dataset:
