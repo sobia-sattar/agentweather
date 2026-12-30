@@ -183,18 +183,18 @@ def today():
     ow, aq = station.get("openweather", {}), station.get("aqicn", {})
 
     temp = ow.get("temperature", now["temperature"] if now is not None else None)
-    air = aq.get("aqi") or (now["aqi"] if now is not None else None)
+    air = (aq.get("aqi") if "km" in aq else None) or (now["aqi"] if now is not None else None)
     temp_text = "No reading" if temp is None or temp != temp else f"{temp:.0f}°C"
     air = None if air is None or air != air else air
     aqi_state = "warning" if air is None or 50 < air <= 100 else "good" if air <= 50 else "serious" if air <= 150 else "critical"
     air_text = "No current AQI reading" if air is None else f"Air quality {aqi_category(air)}, AQI {air:.0f}"
-    air_source = "AQICN station reading" if aq.get("aqi") else "CAMS model via Open-Meteo"
+    air_source = f"AQICN station {aq.get('place')}, {aq['km']:g} km from the centre" if aq.get("aqi") and "km" in aq else "CAMS model via Open-Meteo"
     sky = (ow.get("description") or "").capitalize()
-    source = "OpenWeather station reading" if ow else f"Open-Meteo analysis for {history.index[-1]:%H:%M}" if len(history) else ""
+    source = "OpenWeather" if ow else f"Open-Meteo analysis for {history.index[-1]:%H:%M}" if len(history) else ""
     st.html(f"""<div class="hero"><div><div class="t">{temp_text}</div>
       <div class="s">{html.escape(CITY)} now{', ' + html.escape(sky.lower()) if sky else ''}. {html.escape(source)}.</div></div>
       <div>{tag(air_text, aqi_state)}
-      <div class="s">{air_source}. Forecast issued {issued:%a %d %b, %H:%M} {'' if age < STALE_HOURS else f'({age:.0f} hours ago)'}</div></div></div>""")
+      <div class="s">{html.escape(air_source)}. Forecast issued {issued:%a %d %b, %H:%M} {'' if age < STALE_HOURS else f'({age:.0f} hours ago)'}</div></div></div>""")
 
     def hour(col, pick):
         return f"{fc['time'].iloc[int(getattr(np, pick)(fc[col]))]:%H:%M}"

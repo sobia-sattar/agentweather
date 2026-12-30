@@ -66,14 +66,18 @@ def _openweather(ledger: Ledger, data: Dataset) -> dict[str, str]:
     air = sources.fetch_openweather_pollution(data.index[-49], end, ledger)
     if air.empty:
         raise RuntimeError("no pollution history returned")
-    return {"current": f"{now['temperature']} °C at {now['observed_at']}", "air history": f"{len(air)} hours to {iso(air.index[-1])}"}
+    return {"current": f"{now['temperature']} °C in {now['place']} at {now['observed_at']}", "air history": f"{len(air)} hours to {iso(air.index[-1])}"}
 
 
 def _aqicn(ledger: Ledger) -> dict[str, str]:
+    stations = sources.aqicn_stations(ledger)          # raises when the token is refused
+    out = {"stations": f"{len(stations)} within {sources.STATION_KM} km" + "".join(
+        f"; {s['place']} ({s['km']:g} km, last seen {s['observed_at']}, AQI {s['aqi'] if s['aqi'] is not None else 'none'})"
+        for s in stations[:5])}
     now = sources.fetch_aqicn(ledger)
-    if now["aqi"] is None:
-        raise RuntimeError(f"station {now['place']} reports no AQI")
-    return {"current": f"AQI {now['aqi']:.0f} at {now['place']}, {now['observed_at']}"}
+    out["current"] = f"AQI {now['aqi']:.0f} at {now['place']}, {now['km']:g} km away, {now['observed_at']}" if now else \
+        f"no station in the city has reported in the last {sources.STATION_HOURS} hours, so AQI comes from CAMS"
+    return out
 
 
 def _groq(ledger: Ledger, run_id: str) -> dict[str, str]:

@@ -82,22 +82,49 @@ def fetch_openweather(ledger: Ledger | None = None) -> dict | None:
             "description": d["weather"][0]["description"], "place": d.get("name")}
 
 
-def fetch_aqicn(ledger: Ledger | None = None) -> dict | None:
-    token = secret("AQICN_TOKEN")
-    if not token:
-        return None
-    c = config()["city"]
-    d = get_json("aqicn", f"https://api.waqi.info/feed/geo:{c['latitude']};{c['longitude']}/", {"token": token}, ledger)
+STATION_KM, STATION_HOURS = 60, 6
+
+
+def distance_km(lat1, lon1, lat2, lon2) -> float:
+    a, b, c, d = np.radians([float(lat1), float(lon1), float(lat2), float(lon2)])
+    return float(6371 * 2 * np.arcsin(np.sqrt(np.sin((c - a) / 2) ** 2 + np.cos(a) * np.cos(c) * np.sin((d - b) / 2) ** 2)))
+
+
+def _aqicn(path: str, params: dict, ledger: Ledger | None):
+    d = get_json("aqicn", f"https://api.waqi.info/{path}", {**params, "token": secret("AQICN_TOKEN")}, ledger)
     if d.get("status") != "ok":
         raise ApiError(f"aqicn status {d.get('status')}: {d.get('data')}")
-    d = d["data"]
-    try:
-        aqi = float(d["aqi"])           # a silent station reports "-"
-    except (TypeError, ValueError):
-        aqi = None
-    return {"observed_at": iso(d["time"]["iso"]), "aqi": aqi, "dominant": d.get("dominentpol"),
-            "place": d.get("city", {}).get("name"),
-            "pollutants": {k: v.get("v") for k, v in d.get("iaqi", {}).items()}}
+    return d["data"]
+
+
+def aqicn_stations(ledger: Ledger | None = None) -> list[dict]:
+    """Stations within STATION_KM of the city, nearest first. AQICN's own "nearest station" feed is not used: for
+    Karachi it answered with a station in Ahmedabad, India."""
+    lat, lon = config()["city"]["latitude"], config()["city"]["longitude"]
+    found = _aqicn("map/bounds/", {"latlng": f"{lat - 0.7},{lon - 0.7},{lat + 0.7},{lon + 0.7}"}, ledger)
+    out = []
+    for r in found:
+        km = distance_km(lat, lon, r["lat"], r["lon"])
+        try:
+            aqi = float(r["aqi"])       # a silent station reports "-"
+        except (TypeError, ValueError):
+            aqi = None
+        if km <= STATION_KM:
+            out.append({"uid": r["uid"], "aqi": aqi, "km": round(km, 1), "place": r["station"]["name"],
+                        "observed_at": iso(r["station"]["time"])})
+    return sorted(out, key=lambda s: s["km"])
+
+
+def fetch_aqicn(ledger: Ledger | None = None) -> dict | None:
+    """The nearest station in the city with a recent reading, or None when none is reporting."""
+    if not secret("AQICN_TOKEN"):
+        return None
+    oldest = iso(pd.Timestamp(now_utc()) - timedelta(hours=STATION_HOURS))
+    live = [s for s in aqicn_stations(ledger) if s["aqi"] is not None and s["observed_at"] >= oldest]
+    if not live:
+        return None
+    d = _aqicn(f"feed/@{live[0]['uid']}/", {}, ledger)
+    return {**live[0], "dominant": d.get("dominentpol"), "pollutants": {k: v.get("v") for k, v in d.get("iaqi", {}).items()}}
 
 
 GUIDANCE = {"temperature_2m": "temperature", "relative_humidity_2m": "humidity", "precipitation": "precipitation",

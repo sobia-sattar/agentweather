@@ -329,3 +329,23 @@ def test_surplus_timers_stop_early(state, tmp_path):
     for trained, needed in (("2026-12-30T09:30:00Z", False), ("2026-12-29T20:50:00Z", True)):
         (tmp_path / "training_report.json").write_text(json.dumps({"trained_at": trained}))
         assert due("train", now, tmp_path) is needed
+
+
+def test_only_live_stations_in_the_city_count(monkeypatch):
+    """AQICN's nearest-station feed once answered for Karachi with Ahmedabad, India."""
+    from agentweather import sources
+    from agentweather.ledger import now_utc
+    monkeypatch.setenv("AQICN_TOKEN", "t")
+    fresh, old = iso(now_utc()), iso(pd.Timestamp(now_utc()) - pd.Timedelta(days=3))
+    far = {"uid": 1, "aqi": "145", "lat": 23.03, "lon": 72.5, "station": {"name": "Ahmedabad", "time": fresh}}
+    stale = {"uid": 2, "aqi": "90", "lat": 24.86, "lon": 67.01, "station": {"name": "Silent", "time": old}}
+    blank = {"uid": 3, "aqi": "-", "lat": 24.87, "lon": 67.02, "station": {"name": "Blank", "time": fresh}}
+    live = {"uid": 4, "aqi": "120", "lat": 24.95, "lon": 67.1, "station": {"name": "Karachi East", "time": fresh}}
+    found = [far, stale, blank]
+    monkeypatch.setattr(sources, "get_json", lambda name, url, *a, **k: {
+        "status": "ok", "data": found if "bounds" in url else {"iaqi": {"pm25": {"v": 120}}, "dominentpol": "pm25"}})
+    assert sources.fetch_aqicn() is None
+    found.append(live)
+    reading = sources.fetch_aqicn()
+    assert reading["place"] == "Karachi East" and reading["aqi"] == 120 and reading["km"] < 20 and reading["pollutants"] == {"pm25": 120}
+    assert 550 < sources.distance_km(24.8607, 67.0011, 23.03, 72.5) < 620

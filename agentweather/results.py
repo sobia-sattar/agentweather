@@ -14,6 +14,32 @@ def _table(head: list[str], rows: list[list]) -> str:
     return "\n".join("| " + " | ".join(map(str, r)) + " |" for r in [head, ["---"] * len(head), *rows]) + "\n"
 
 
+def headline(rep: dict) -> str:
+    """The short results table shown in the README and the report."""
+    rows = []
+    for t, r in rep["targets"].items():
+        if t in ("wind_u", "wind_v"):
+            continue
+        s = r["scores"][r["winner"]]["test"]
+        prob = t == "rain_prob"
+        rows.append([TARGETS[t].label, r["winner"], f"Brier {_f(s['brier'])}" if prob else _f(s["rmse"], 2), _f(s["mae"], 2),
+                     _f(s["r2"], 2), f"{r['test_skill_vs_24h_ago'] * 100:.0f}%"])
+    w = rep.get("wind_direction_mae")
+    if w:
+        rows.append(["Wind direction", "blend of components", "n/a", f"{w['model']:.0f}°", "n/a",
+                     f"{(1 - w['model'] / w['seasonal_naive']) * 100:.0f}%"])
+    a, b = rep["windows"]["test"]
+    return (_table(["Metric", "Model", "RMSE", "MAE", "R²", "Error below the same hour yesterday"], rows)
+            + f"\nTest period {a[:10]} to {b[:10]}, not used to choose models or cut-offs. Training run `{rep['training_id']}`.\n")
+
+
+def _refresh(path, text: str) -> None:
+    start, end = "<!-- results: written by `python -m agentweather results` -->", "<!-- /results -->"
+    page = path.read_text(encoding="utf-8") if path.exists() else ""
+    if start in page and end in page:
+        path.write_text(page[:page.index(start)] + f"{start}\n{text}{end}" + page[page.index(end) + len(end):], encoding="utf-8")
+
+
 def write_results(ledger: Ledger):
     rep = read_json(state_dir() / "training_report.json")
     if not rep:
@@ -80,4 +106,6 @@ def write_results(ledger: Ledger):
         out += [f"## {title}\n", _table(list(df), df.fillna("n/a").values.tolist()) if len(df) else "None recorded.\n"]
     path = ROOT / "docs" / "RESULTS.md"
     path.write_text("\n".join(out), encoding="utf-8")
+    for page in (ROOT / "README.md", ROOT / "docs" / "REPORT.md"):
+        _refresh(page, headline(rep))
     return path

@@ -4,15 +4,49 @@
 
 24-hour forecasts of AQI, temperature, precipitation and rain probability, humidity, UV index, and wind speed and direction for Karachi, produced by trained models and run by four LangGraph agents.
 
+![Dashboard](docs/screenshots/today.png)
+
+## Results on a full unseen year
+
+<!-- results: written by `python -m agentweather results` -->
+| Metric | Model | RMSE | MAE | R² | Error below the same hour yesterday |
+| --- | --- | --- | --- | --- | --- |
+| AQI | aqi_blend | 8.21 | 4.79 | 0.85 | 48% |
+| Temperature | blend | 0.74 | 0.50 | 0.97 | 36% |
+| Humidity | guided_ridge | 5.20 | 3.59 | 0.93 | 53% |
+| Precipitation | rain_blend | 0.15 | 0.02 | -0.03 | 30% |
+| UV index | gradient_boosting | 0.44 | 0.17 | 0.97 | 11% |
+| Wind speed | blend | 2.19 | 1.64 | 0.76 | 36% |
+| Rain probability | blend | Brier 0.043 | 0.09 | 0.26 | 47% |
+| Wind direction | blend of components | n/a | 12° | n/a | 46% |
+
+Test period 2025-11-15 to 2026-11-14, never used for any choice. Training run `train-20261230T175015`.
+<!-- /results -->
+
+Two honest limits: rain **amounts** have no useful skill (use the probability and the 24-hour heavy-rain watch), and AQI alerts are reliable up to about 12 hours ahead, not a full day. Details are in the [report](docs/REPORT.md).
+
 ## How it works
 
+```mermaid
+flowchart LR
+  OM[Open-Meteo<br>history, recent, forecasts] --> Q[Quality checks<br>and imputation]
+  OW[OpenWeather] --> Q
+  AQ[AQICN] --> Q
+  Q --> FS[(Feature Store<br>Hopsworks + Parquet)]
+  FS --> T[Daily training<br>validation and gate]
+  T --> MR[(Model Registry<br>Hopsworks + local)]
+  MR --> F[Forecast Agent]
+  FS --> F
+  subgraph agents ["LangGraph, every hour"]
+    F --> A[Alert Agent] --> R[Weather Report Agent] --> D[Drift Agent]
+  end
+  F & A & R & D <--> L[(Forecast Ledger)]
+  D -- drift --> T
+  D -- drift --> G[GitHub issue to the team]
+  L --> UI[Streamlit dashboard]
 ```
-Open-Meteo (hourly history + recent) ─┐
-OpenWeather (current conditions) ─────┼─> quality checks ─> feature store ─> training ─> model registry
-AQICN (current AQI) ──────────────────┘    (Parquet, copied to Hopsworks if set)             │
-                                                                                             v
-dashboard <── Forecast Ledger (SQLite) <── Forecast ─> Alert ─> Report ─> Drift ─> retrain when needed
-```
+
+**Built with** Python, scikit-learn, PyTorch, statsmodels, SHAP, LangGraph, Hopsworks, Groq or a local Qwen model through Ollama, GitHub Actions, Streamlit and Plotly.
 
 | Part | Where |
 | --- | --- |
@@ -60,7 +94,7 @@ No key is needed for training or forecasting. Put keys in `.env` locally and in 
 | `GROQ_API_KEY` | https://console.groq.com | Alerts and reports are written by a small open model on GitHub's machine, or by templates |
 | `OPENWEATHER_API_KEY` | https://openweathermap.org/api | Current conditions come from Open-Meteo |
 | `AQICN_TOKEN` | https://aqicn.org/data-platform/token/ | Current AQI comes from Open-Meteo |
-| `HOPSWORKS_API_KEY`, `HOPSWORKS_PROJECT` | https://www.hopsworks.ai | Feature store and registry stay local. Also run `pip install -r requirements-hopsworks.txt` |
+| `HOPSWORKS_API_KEY`, `HOPSWORKS_PROJECT` | https://www.hopsworks.ai | Feature store and registry stay local. Also run `pip install -r requirements-hopsworks.txt`. The project name is optional when the account has one project |
 
 To use a local model on your own computer, install [Ollama](https://ollama.com), run `ollama pull qwen2.5:3b` and set `LOCAL_LLM_URL=http://localhost:11434/v1` in `.env`.
 
