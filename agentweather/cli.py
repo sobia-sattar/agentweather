@@ -6,6 +6,8 @@ import json
 import logging
 import os
 
+import pandas as pd
+
 from .agents.context import Context
 from .agents.graph import run_agents
 from .config import TARGETS, state_dir
@@ -27,6 +29,7 @@ def main(argv=None) -> None:
     h.add_argument("--no-ingest", action="store_true")
     h.add_argument("--retrain", choices=["local", "signal"], default="local",
                    help="local: retrain here on drift; signal: write retrain=true to GITHUB_OUTPUT")
+    h.add_argument("--skip-if-fresh", action="store_true", help="do nothing if this hour already has a forecast")
     r = sub.add_parser("replay", help="issue out-of-sample forecasts for recent days")
     r.add_argument("--days", type=int, default=14)
     sub.add_parser("results", help="write docs/RESULTS.md from stored results")
@@ -42,6 +45,11 @@ def main(argv=None) -> None:
     except Exception:
         logging.exception("%s failed", args.command)      # keep the reason in the log file too
         raise
+
+
+def has_forecast_for_this_hour(ledger: Ledger) -> bool:
+    latest = ledger.latest_forecast()
+    return not latest.empty and latest["issued_at"].iloc[0] >= pd.Timestamp.now(tz="UTC").floor("h")
 
 
 def run(args) -> None:
@@ -62,6 +70,8 @@ def run(args) -> None:
         store.mirror_logs(ledger)
         for name, r in result["targets"].items():
             print(f"{name:14} {r['winner']:18} promoted={r['gate']['promoted']} ({r['gate']['reason']})")
+    elif args.command == "hourly" and args.skip_if_fresh and has_forecast_for_this_hour(ledger):
+        print("This hour already has a forecast")
     elif args.command == "hourly":
         data, station = (build_dataset(store), {}) if args.no_ingest else ingest(store, ledger)
 

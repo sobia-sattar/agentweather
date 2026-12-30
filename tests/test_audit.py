@@ -191,6 +191,18 @@ def test_sources_are_fused_into_one_hourly_record(raw, monkeypatch):
     assert d.features["ow_pm2_5_now"].iloc[-1] == 40 and d.features["aqicn_aqi_now"].iloc[-1] == 175
 
 
+def test_second_hourly_trigger_skips_a_finished_hour(data, state):
+    from agentweather.cli import has_forecast_for_this_hour
+    book = Ledger()
+    assert not has_forecast_for_this_hour(book)
+    run_id = book.start_run("agents")
+    forecast(Context(data, book, ModelRegistry()), run_id)          # issued for a past hour
+    assert not has_forecast_for_this_hour(book)
+    with book.connect() as db:
+        db.execute("UPDATE forecasts SET issued_at=?", (iso(pd.Timestamp.now(tz="UTC").floor("h")),))
+    assert has_forecast_for_this_hour(book)
+
+
 def test_old_ledgers_are_upgraded(tmp_path):
     import sqlite3
     db = sqlite3.connect(tmp_path / "old.db")

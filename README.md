@@ -1,5 +1,7 @@
 # AgentWeather
 
+**Live dashboard: https://agentweather-pk.streamlit.app**
+
 24-hour forecasts of AQI, temperature, precipitation and rain probability, humidity, UV index, and wind speed and direction for Karachi, produced by trained models and run by four LangGraph agents.
 
 ## How it works
@@ -63,9 +65,10 @@ No key is needed for training or forecasting. Put keys in `.env` locally and in 
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `hourly.yml` | Every hour | Ingest, features, four agents, publish state |
+| `hourly.yml` | Every hour (two triggers, the second skips a finished hour) | Ingest, features, four agents, publish state |
 | `train.yml` | Daily, and when the Drift Agent asks | Retrain, compare, promote only if better |
 | `ci.yml` | Every push | Tests |
+| `dashboard.yml` | Daily | Opens every public page in a fresh browser |
 
 State (data, models, ledger) lives on a `state` branch that always holds one commit. A failed run opens a GitHub issue. After the first push, start **Train models** once from the Actions tab. GitHub pauses schedules on public repositories after 60 days without repository activity.
 
@@ -74,7 +77,7 @@ State (data, models, ledger) lives on a `state` branch that always holds one com
 On https://share.streamlit.io choose this repository, main file `dashboard/app.py`, Python 3.12, and add this secret:
 
 ```toml
-AGENTWEATHER_REPO = "your-name/agentweather"
+AGENTWEATHER_REPO = "sobia-sattar/agentweather"
 ```
 
 ## Tests

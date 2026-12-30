@@ -21,7 +21,7 @@ case "${1:-}" in
     tree="$(git write-tree)"
     rm -f "$index"
     unset GIT_INDEX_FILE
-    commit="$(git -c user.name=agentweather-bot -c user.email=agentweather-bot@users.noreply.github.com \
+    commit="$(git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
       commit-tree "$tree" -m "State at $(date -u +%FT%TZ)")"
     git push --quiet --force origin "$commit:refs/heads/state"
     echo "state published" ;;

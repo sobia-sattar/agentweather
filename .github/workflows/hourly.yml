@@ -1,7 +1,7 @@
 name: Hourly forecast
 on:
   schedule:
-    - cron: "12 * * * *"      # off the hour, when GitHub's scheduler is less busy
+    - cron: "12,42 * * * *"   # GitHub may delay or drop runs: the second does nothing if the hour is done
   workflow_dispatch:
     inputs:
       drill:
@@ -40,7 +40,7 @@ jobs:
             gh workflow run train.yml
             exit 0
           fi
-          python -m agentweather hourly --retrain signal
+          python -m agentweather hourly --retrain signal ${{ github.event_name == 'schedule' && '--skip-if-fresh' || '' }}
       - name: Publish state
         if: always() && hashFiles('state/ledger.db') != ''
         run: scripts/state.sh push
