@@ -322,12 +322,15 @@ def models_page():
         return
     w = rep["windows"]
     d = lambda k: " to ".join(pd.Timestamp(x).strftime("%d %b %Y") for x in w[k])
-    st.caption(f"Trained {pd.Timestamp(rep['trained_at']).tz_convert(TZ):%d %b %Y %H:%M}. Candidates learn from {d('train')}, "
-               f"are ranked on {d('validation')}, and are reported on {d('test')}.")
-    rows = []
+    st.caption(f"Trained {pd.Timestamp(rep['trained_at']).tz_convert(TZ):%d %b %Y %H:%M}. Candidates are ranked on {d('validation')}, "
+               f"refitted as time moves on, and the winners are reported on {d('test')}. History starts in August 2022.")
+    rows, folder = [], state_dir() / "models"
+    champions = read_json(folder / "champions.json", {}) or {}
     for k, r in rep["targets"].items():
+        live = read_json(folder / k / f"v{champions.get(k)}" / "meta.json", {}) or {}
         s = r["scores"][r["winner"]]["test"]
-        rows.append({"Metric": LABEL[k], "Selected model": MODEL[r["winner"]], "RMSE": s["rmse"], "MAE": s["mae"], "R²": s["r2"],
+        rows.append({"Metric": LABEL[k], "Best on validation": MODEL[r["winner"]],
+                     "In production": f"{MODEL[live['model']]}, v{live['version']}" if live else "None", "RMSE": s["rmse"], "MAE": s["mae"], "R²": s["r2"],
                      "Brier": s["brier"], "Gain over 24 h ago": None if r.get("test_skill_vs_24h_ago") is None else r["test_skill_vs_24h_ago"] * 100,
                      "Gain over best baseline": None if r["test_skill_vs_baseline"] is None else r["test_skill_vs_baseline"] * 100,
                      "80% interval holds": r["interval_coverage_test"] * 100 if k != "rain_prob" else None})
@@ -335,6 +338,7 @@ def models_page():
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
         **{k: st.column_config.NumberColumn(format="%.3f") for k in ("RMSE", "MAE", "R²", "Brier")},
         **{k: st.column_config.NumberColumn(format="%.0f%%") for k in ("Gain over 24 h ago", "Gain over best baseline", "80% interval holds")}})
+    st.caption("A new winner goes into production only after it also beats the current model on the latest 45 days.")
     if rep.get("wind_direction_mae"):
         x = rep["wind_direction_mae"]
         st.caption(f"Wind direction: mean error {x['model']:.0f}° against {x['seasonal_naive']:.0f}° for the same hour yesterday "
