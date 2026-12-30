@@ -47,6 +47,7 @@ python -m agentweather replay --days 14                # out-of-sample track rec
 python -m agentweather hourly                          # ingest, then all four agents
 python -m agentweather eda                             # writes docs/EDA.md
 python -m agentweather results                         # writes docs/RESULTS.md
+python -m agentweather verify                          # tests every connected service for real
 streamlit run dashboard/app.py
 ```
 
@@ -67,8 +68,9 @@ To use a local model on your own computer, install [Ollama](https://ollama.com),
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `hourly.yml` | Every hour (two triggers, the second skips a finished hour) | Ingest, features, four agents, publish state |
-| `train.yml` | Daily, and when the Drift Agent asks | Retrain, compare, promote only if better |
+| `hourly.yml` | Every hour (four timers, because GitHub often starts them late. Surplus ones stop at once) | Ingest, features, four agents, publish state |
+| `train.yml` | Daily (with two spare timers), and when the Drift Agent asks | Retrain, compare, promote only if better |
+| `services.yml` | Weekly, or by hand | Writes to and reads from every connected service and compares the result |
 | `ci.yml` | Every push | Tests |
 | `dashboard.yml` | Daily | Opens every public page in a fresh browser |
 
