@@ -56,7 +56,7 @@ One caveat: the truth for weather metrics comes from the same provider as the gu
 
 ### Using how the AQI is computed
 
-The US index follows 24-hour mean PM2.5 and PM10. Rebuilding it from the stored particle data matches the reported AQI with a correlation of 0.99 in every year. The value five hours ahead therefore already contains 19 measured hours. The AQI ensemble receives that measured part, and its forest learns errors in proportion to how much of the mean is still open. On validation this lowered RMSE from about 8.9 to 8.6 and improved alerts. An event classifier trained directly on "AQI above 150" was also tried. It was no better than the ensemble, so it was left out.
+The US index follows 24-hour mean PM2.5 and PM10. Rebuilding it from the stored particle data matches the reported AQI with a correlation of 0.99 in every year. The value five hours ahead therefore already contains 19 measured hours. The AQI ensemble receives that measured part, and its forest learns errors in proportion to how much of the mean is still open. On validation this lowered RMSE from about 8.9 to 8.5, and on the test year from 8.6 to 8.1. Alerts became more precise (61% to 68%) at slightly lower recall (48% to 45%), so their overall quality barely changed. An event classifier trained directly on "AQI above 150" was also tried. It was no better than the ensemble, so it was left out.
 
 ### Rain amount
 
@@ -116,7 +116,7 @@ For Groq, the Llama 3.3 70B model that many guides use was retired in August 202
 ## 8. Limits
 
 - **Not yet connected:** OpenWeather, AQICN, Groq and Hopsworks. Their code is tested with stand-ins only, because no accounts exist. Features, models and logs live in the project's own store on the `state` branch.
-- **Rain amounts are not predicted usefully.** Few storms decide the score, and the model chosen on validation does no better than simple baselines on the test year. Use the rain probability instead.
+- **Rain amounts are not predicted usefully.** Few storms decide the score, and the model chosen on validation is no better than a constant on the test year. None of the 16 hours above 4 mm was caught by an alert. Use the rain probability instead.
 - The test year was looked at several times while the system was developed. Choices were made on validation only, but the live record on the Drift page is the cleaner proof.
 - AQI alerts still miss part of the unhealthy hours and raise false alarms. RESULTS.md gives both rates.
 - Drift limits for inputs are calibrated on past fortnights, which vary a lot. Small shifts will not trigger them.
