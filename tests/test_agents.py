@@ -235,3 +235,16 @@ def test_template_report_is_upgraded_once_a_model_is_available(ctx, monkeypatch)
     fake_llm(monkeypatch, ["useless"] * 60)
     assert "language model is available" in run_agents(ctx)[1]["report"]["decision"]
     assert not run_agents(ctx)[1]["report"]["detail"]["published"]          # failed again: wait, do not loop
+
+
+def test_bulletin_without_a_headline_gets_the_factual_one(ctx, monkeypatch):
+    monkeypatch.setattr(graph_module, "alert", lambda *_: {"decision": "none"})
+    run_id, _ = run_agents(ctx)
+    good = template(facts(ctx, run_id))
+    headline, _, body = good.partition("\n")
+    with ctx.ledger.connect() as db:
+        db.execute("DELETE FROM reports")
+    fake_llm(monkeypatch, [" ".join(body.split())] * 9)
+    second, _ = run_agents(ctx)
+    row = ctx.ledger.query("SELECT * FROM reports WHERE run_id=?", (second,)).iloc[0]
+    assert row.author.startswith("openai/") and row.headline == headline and row.body == " ".join(body.split())
