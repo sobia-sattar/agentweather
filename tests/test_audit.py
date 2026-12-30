@@ -115,7 +115,7 @@ class FakeHopsworks:
     get_feature_store = get_model_registry = lambda self: self
 
     def get_or_create_feature_group(self, name, version, description, primary_key, event_time, online_enabled):
-        box, outer = self.groups, self
+        box = self.groups
 
         class Group:
             id = 1 if name in box else None

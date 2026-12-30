@@ -18,9 +18,9 @@ PAGES = ["today", "history_page", "models_page", "explain_page", "drift_page", "
 def render(tmp_path, page):
     source = (ROOT / "dashboard" / "app.py").read_text(encoding="utf-8")
     source = source.replace("Path(__file__).resolve().parent.parent", f"Path({json.dumps(str(ROOT))})")
-    body, nav = source.split("page = st.navigation(")
+    body, _ = source.split("page = st.navigation(")
     script = tmp_path / f"{page}.py"
-    script.write_text(body + f"\n{page}()\n", encoding="utf-8")
+    script.write_text(body + f"\nfreshness()\n{page}()\n", encoding="utf-8")
     return AppTest.from_file(str(script), default_timeout=60).run()
 
 
@@ -31,7 +31,7 @@ def test_pages_explain_an_empty_state(state, page):
 
 
 def test_pages_with_results(state, raw, data, ledger):
-    from agentweather.ledger import Ledger
+    from agentweather.ledger import Ledger, iso, now_utc
     from agentweather.quality import prepare
     from agentweather.util import write_json
     store, book, registry = FeatureStore(), Ledger(), ModelRegistry()
@@ -44,3 +44,9 @@ def test_pages_with_results(state, raw, data, ledger):
         app = render(state, page)
         assert not app.exception, (page, app.exception)
         assert not app.error, page
+        assert any("Observations to" in c.value and "Karachi time" in c.value for c in app.caption), page
+        assert any("hours old" in w.value for w in app.warning), page           # the test data ends in June
+    with book.connect() as db:
+        db.execute("UPDATE forecasts SET issued_at=? WHERE mode='live'", (iso(now_utc()),))
+    for page in PAGES:
+        assert not any("hours old" in w.value for w in render(state, page).warning), page

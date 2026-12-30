@@ -55,6 +55,18 @@ def write_results(ledger: Ledger):
             ["Heat index" if t == "heat" else TARGETS[t].label, kind, v["threshold"], v["cut"], v["events"], v["hits"],
              v["misses"], v["false_alarms"], _f(v["precision"], 2), _f(v["recall"], 2)]
             for t, both in rep["alert_quality_tuned"].items() for kind, v in both.items()]))
+    if rep.get("alert_by_lead"):
+        out.append("'Likely' alerts by how far ahead they look, same cut-offs:\n")
+        out.append(_table(["Metric", "Lead time", "Events", "Hits", "Misses", "False alarms", "Precision", "Recall"], [
+            ["Heat index" if t == "heat" else TARGETS[t].label, lead, v["events"], v["hits"], v["misses"], v["false_alarms"],
+             _f(v["precision"], 2), _f(v["recall"], 2)] for t, d in rep["alert_by_lead"].items() for lead, v in d.items()]))
+    if rep.get("rain_watch"):
+        w = rep["rain_watch"]
+        out.append(f"Heavy-rain watch: issued for the whole next 24 hours when the published weather forecast adds up to {w['cut']} mm or "
+                   f"more. An event is a 24-hour window with an hour of {w['test']['threshold']} mm or more. The cut-off comes from validation.\n")
+        out.append(_table(["Window", "Events", "On separate days", "Hits", "Misses", "False alarms", "Precision", "Recall"], [
+            [k, v["events"], v["days"], v["hits"], v["misses"], v["false_alarms"], _f(v["precision"], 2), _f(v["recall"], 2)]
+            for k, v in w.items() if k != "cut"]))
     q = ledger.query
     for title, sql in (
         ("Agent performance", "SELECT agent, COUNT(*) runs, SUM(status='ok') ok, SUM(status='degraded') degraded, SUM(status='failed') failed, "

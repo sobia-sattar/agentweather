@@ -152,7 +152,7 @@ class FeatureStore:
     def _insert(group, frame: pd.DataFrame) -> None:
         """Hopsworks fixes a table's columns when it is created, and refuses columns without a type."""
         frame = frame.rename(columns=str.lower)
-        for c in frame.columns[frame.dtypes == object]:
+        for c in frame.select_dtypes(object).columns:
             frame[c] = frame[c].astype("string")
         known = {f.name: f.type for f in group.columns or []} if getattr(group, "id", None) else None
         if known:

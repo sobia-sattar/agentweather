@@ -69,6 +69,7 @@ MODEL = {"persistence": "Persistence (baseline)", "seasonal_naive": "Same hour y
          "guided_ridge": "Guided ridge", "guided_logistic": "Guided logistic", "guided_boosting": "Guided boosting",
          "blend": "Blend (forest + guided)", "aqi_blend": "AQI blend (measured hours + guided)",
          "rain_blend": "Rain blend (zero when rain is unlikely)"}
+STALE_HOURS = 3
 COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 SEVERITY = {"Advisory": "warning", "Warning": "serious", "Severe": "critical", "Emergency": "critical"}
 
@@ -193,9 +194,7 @@ def today():
     st.html(f"""<div class="hero"><div><div class="t">{temp_text}</div>
       <div class="s">{html.escape(CITY)} now{', ' + html.escape(sky.lower()) if sky else ''}. {html.escape(source)}.</div></div>
       <div>{tag(air_text, aqi_state)}
-      <div class="s">{air_source}. Forecast issued {issued:%a %d %b, %H:%M} {'' if age < 3 else f'({age:.0f} hours ago)'}</div></div></div>""")
-    if age >= 3:
-        st.warning("This forecast is out of date. The hourly pipeline may have stopped: see Agents for failures.")
+      <div class="s">{air_source}. Forecast issued {issued:%a %d %b, %H:%M} {'' if age < STALE_HOURS else f'({age:.0f} hours ago)'}</div></div></div>""")
 
     def hour(col, pick):
         return f"{fc['time'].iloc[int(getattr(np, pick)(fc[col]))]:%H:%M}"
@@ -394,6 +393,22 @@ def models_page():
                               for k, v in rep["alert_quality"].items()])
         st.dataframe(q, hide_index=True, width="stretch", column_config={
             k: st.column_config.NumberColumn(format="%.2f") for k in ("Precision", "Recall", "Recall without tuning")})
+    two = {k: st.column_config.NumberColumn(format="%.2f") for k in ("Precision", "Recall")}
+    if rep.get("alert_by_lead"):
+        st.markdown("**The same 'likely' alerts by lead time**")
+        st.dataframe(pd.DataFrame([{"Metric": LABEL[k], "Lead time": lead, "Events": v["events"], "Hits": v["hits"], "Misses": v["misses"],
+                                    "False alarms": v["false_alarms"], "Precision": v["precision"], "Recall": v["recall"]}
+                                   for k, d in rep["alert_by_lead"].items() for lead, v in d.items() if v["events"]]),
+                     hide_index=True, width="stretch", column_config=two)
+    if rep.get("rain_watch"):
+        w = rep["rain_watch"]
+        st.markdown("**Heavy-rain watch for the next 24 hours**")
+        st.caption(f"Issued when the published weather forecast adds up to {w['cut']} mm or more. The hour of a downpour cannot be predicted "
+                   "from this data, but the day often can. There are few such days, so these rates are rough.")
+        st.dataframe(pd.DataFrame([{"Period": k.capitalize(), "24 h windows with heavy rain": v["events"], "On separate days": v["days"],
+                                    "Hits": v["hits"], "Misses": v["misses"], "False alarms": v["false_alarms"],
+                                    "Precision": v["precision"], "Recall": v["recall"]} for k, v in w.items() if k != "cut"]),
+                     hide_index=True, width="stretch", column_config=two)
 
 
 def explain_page():
@@ -535,6 +550,32 @@ def agents_page():
             s["last"] = when(s["last"])
             s.columns = ["Service", "Calls", "Failed", "Average seconds", "Last call"]
             st.dataframe(s, hide_index=True, width="stretch", column_config={"Average seconds": st.column_config.NumberColumn(format="%.2f")})
+        checks = read_json(state_dir() / "service_checks.json", {}) or {}
+        if checks:
+            st.markdown(f"**Connected services, checked {when(pd.Series([checks['checked_at']])).iloc[0]}**")
+            st.dataframe(pd.DataFrame([{"Service": n, "Status": v["status"].capitalize(),
+                                        "Detail": "; ".join(f"{a}: {b}" for a, b in v["detail"].items())}
+                                       for n, v in checks["services"].items()]), hide_index=True, width="stretch")
+
+
+
+def freshness():
+    """On every page: how old the data, forecast and models are, and a warning when that is too old."""
+    fc, df, rep = Ledger().latest_forecast(), obs(), report_json()
+    if fc.empty or df.empty:
+        return
+    stamp = lambda t: f"{pd.Timestamp(t).tz_convert(TZ):%a %d %b, %H:%M}"
+    age = (pd.Timestamp.now(tz="UTC") - fc["issued_at"].iloc[0]).total_seconds() / 3600
+    parts = [f"Observations to {stamp(df.index[-1])}", f"Forecast issued {stamp(fc['issued_at'].iloc[0])}"]
+    if rep.get("trained_at"):
+        parts.append(f"Models last trained {stamp(rep['trained_at'])}")
+    st.caption(" · ".join(parts) + f" · {CITY} time")
+    if age >= STALE_HOURS:
+        st.warning(f"This forecast is {age:.0f} hours old, so its first hours have passed. New ones are due hourly, but GitHub often "
+                   "starts timed runs late. The Agents page shows the last run.")
+    trained = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(rep["trained_at"])).total_seconds() / 3600 if rep.get("trained_at") else 0
+    if trained >= 48:
+        st.warning(f"The models were last trained {trained / 24:.0f} days ago. Training is due daily.")
 
 
 page = st.navigation([
@@ -545,4 +586,5 @@ page = st.navigation([
     st.Page(drift_page, title="Drift", icon=":material/monitoring:", url_path="drift"),
     st.Page(agents_page, title="Agents", icon=":material/hub:", url_path="agents"),
 ], position="top")
+freshness()
 page.run()

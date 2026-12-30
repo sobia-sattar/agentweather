@@ -211,6 +211,10 @@ class Dataset:
             return np.zeros(len(origins), bool)
         return np.all([np.isfinite(self.guidance_values(v, origins)).all(axis=1) for v in GUIDED], axis=0)
 
+    def rain_total(self, origins: np.ndarray) -> np.ndarray:
+        """Rain over the next 24 hours in the weather forecast published at each origin, mm."""
+        return self.guidance_values("precipitation", origins).sum(axis=1)
+
     def guidance_cube(self, target: str, origins: np.ndarray) -> tuple[np.ndarray, list[str]]:
         """Guidance features (origins, 24, k). A missing value becomes the same hour yesterday."""
         pos, cols, names = origins[:, None] + np.arange(1, HORIZON + 1) - 24, [], []

@@ -26,7 +26,7 @@ from .drift import calibrate
 from .evaluation import by_horizon, direction_mae, event_scores, score
 from .explain import explain_target
 from .features import HISTORY_HOURS, Dataset
-from .hazards import HAZARDS, THRESHOLDS, heat_index, tune_cuts
+from .hazards import HAZARDS, THRESHOLDS, heat_index, tune_cuts, tune_watch
 from .ledger import Ledger, iso, now_utc
 from .models.base import FAMILIES, candidates, make
 from .registry import ModelRegistry
@@ -34,6 +34,7 @@ from .util import write_json
 
 log = logging.getLogger(__name__)
 INTERVAL = (0.1, 0.9)
+LEADS = ((0, 6), (6, 12), (12, 24))
 
 
 def splits(index: pd.DatetimeIndex) -> dict[str, tuple[pd.Timestamp, pd.Timestamp]]:
@@ -181,23 +182,43 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
             heat_index(data.y("temperature", test), data.y("humidity", test)),
             heat_index(test_upper["temperature"], test_predictions["humidity"]), THRESHOLDS["heat"])
     # Alert cut-offs: chosen on validation, then scored once on the untouched test year.
-    report["alert_cuts"], report["alert_quality_tuned"] = {}, {}
+    report["alert_cuts"], report["alert_quality_tuned"], report["alert_by_lead"] = {}, {}, {}
     for key, limit in THRESHOLDS.items():
         need = ("temperature", "humidity") if key == "heat" else (key,)
         if not set(need) <= set(alert_validation):
             continue
-        series = lambda source: heat_index(*(source(n) for n in need)) if key == "heat" else source(key)
+        series = lambda source, need=need: heat_index(*map(source, need)) if len(need) == 2 else source(need[0])
         cuts = tune_cuts(HAZARDS[key], series(lambda n: data.y(n, evals["validation"])), series(alert_validation.get))
         report["alert_cuts"][key] = cuts
         i, y, p = HAZARDS[key].limits.index(limit), series(lambda n: data.y(n, test)), series(alert_test.get)
         report["alert_quality_tuned"][key] = {k: {**event_scores(y, p, limit, cuts[k][i]), "cut": cuts[k][i]}
                                               for k in ("likely", "possible")}
+        report["alert_by_lead"][key] = {
+            **{f"{a + 1} to {b} h": event_scores(y[:, a:b], p[:, a:b], limit, cuts["likely"][i]) for a, b in LEADS},
+            "any hour of the next 24": event_scores(np.nanmax(y, axis=1), np.nanmax(p, axis=1), limit, cuts["likely"][i])}
+    report["rain_watch"] = _rain_watch(data, evals)
     report["drift_thresholds"] = calibrate(data)
     write_json(state_dir() / "training_report.json", report)
     write_json(state_dir() / "explanations.json", explanations)
     with ledger.connect() as db:
         db.execute("UPDATE retrain_requests SET status='done', resolved_at=? WHERE status='open'", (iso(now_utc()),))
     return report
+
+
+def _rain_watch(data: Dataset, evals: dict) -> dict | None:
+    """Heavy rain cannot be placed in the right hour, but the day can be flagged from the published forecast."""
+    if data.guidance is None:
+        return None
+    limit, out = THRESHOLDS["precipitation"], {}
+    known = {k: o[data.has_guidance(o)] for k, o in evals.items()}
+    heavy = {k: np.nanmax(data.y("precipitation", o), axis=1) if len(o) else np.zeros(0) for k, o in known.items()}
+    cut = tune_watch(data.rain_total(known["validation"]), heavy["validation"] >= limit)
+    if cut is None:
+        return None
+    for k, o in known.items():
+        out[k] = {**event_scores(heavy[k], data.rain_total(o), limit, cut),
+                  "days": len({data.index[t].date() for t in o[heavy[k] >= limit]})}
+    return {"cut": cut, **out}
 
 
 def _monthly(data: Dataset, origins: np.ndarray, y: np.ndarray, p: np.ndarray) -> dict[str, float]:

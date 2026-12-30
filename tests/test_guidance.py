@@ -138,3 +138,25 @@ def test_rain_ties_go_to_the_lower_mean_error():
     from agentweather.training import pick
     scores = {"a": {"rmse": 0.4334, "mae": 0.059}, "b": {"rmse": 0.4346, "mae": 0.046}, "c": {"rmse": 0.46, "mae": 0.01}}
     assert pick("precipitation", scores) == "b" and pick("temperature", scores) == "a"
+
+
+def test_heavy_rain_watch_is_tuned_on_validation_and_issued_for_the_day(guided, state, ledger):
+    from agentweather.agents.alert import alert, rain_watch, templates
+    from agentweather.agents.context import Context
+    from agentweather.agents.forecast import forecast
+    from agentweather.hazards import tune_watch
+    from agentweather.registry import ModelRegistry
+    from agentweather.util import write_json
+    total = np.array([0.0, 1, 2, 9, 12, 30] * 10)
+    assert 2 < tune_watch(total, total >= 9) <= 9 and tune_watch(total, total > 100) is None
+    ctx = Context(guided, ledger, ModelRegistry(), origin=9000)
+    run_id = ledger.start_run("agents")
+    forecast(ctx, run_id)
+    frame, total = ledger.forecast(run_id), float(guided.rain_total(np.array([9000]))[0])
+    assert total > 0 and not rain_watch(ctx, frame, total + 0.1) and not rain_watch(ctx, frame, None)
+    found = rain_watch(ctx, frame, total - 0.1)[0]
+    assert found["hours"] == 24 and all("next 24 hours" in m and "exact hour" in m for m in templates(found).values())
+    assert not rain_watch(Context(guided, ledger, ModelRegistry()), frame, 0.1)      # no published forecast: stay silent
+    write_json(state / "training_report.json", {"rain_watch": {"cut": total - 0.1}})
+    alert(ctx, run_id)
+    assert len(ledger.query("SELECT * FROM alerts WHERE run_id=? AND hazard='precipitation'", (run_id,))) == 1

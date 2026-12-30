@@ -17,4 +17,5 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
           pip install -r requirements-hopsworks.txt      # tests run our tables through the real client's schema code
+      - run: pipx run ruff check .
       - run: pytest -q

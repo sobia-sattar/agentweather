@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
+
 from ..config import state_dir
-from ..hazards import AUDIENCES, HAZARDS, detect
+from ..hazards import AUDIENCES, HAZARDS, LEVELS, detect
 from ..ledger import iso, now_utc
 from ..llm import ask, ungrounded_numbers
 from ..util import read_json
@@ -18,8 +20,27 @@ window and the peak value exactly as given in every message. Keep every piece of
 causes or advice of your own. Return only JSON with the same three keys."""
 
 
+def rain_watch(ctx: Context, forecast, cut: float | None) -> list[dict]:
+    """A day-long watch when the published weather forecast adds up to a lot of rain. Validation showed that
+    the day can be flagged, but not the hour."""
+    here = np.array([ctx.position])
+    if not cut or not ctx.data.has_guidance(here)[0]:
+        return []
+    total = float(ctx.data.rain_total(here)[0])
+    if total < cut:
+        return []
+    times = forecast["target_time"]
+    return [{"hazard": "precipitation", "severity": LEVELS[0], "certainty": "possible", "start_time": times.iloc[0],
+             "end_time": times.iloc[-1], "peak": round(total, 1), "peak_time": times.iloc[0], "hours": len(times),
+             "limit": HAZARDS["precipitation"].limits[0], "watch": True}]
+
+
 def templates(a: dict) -> dict[str, str]:
     h = HAZARDS[a["hazard"]]
+    if a.get("watch"):
+        lead = (f"{a['severity']}: heavy rain possible in the next 24 hours. The weather forecast adds up to about "
+                f"{a['peak']:g} mm. The exact hour cannot be predicted.")
+        return {k: f"{lead} {getattr(h, k)}" for k in AUDIENCES}
     when = clock(a["start_time"]) if a["hours"] == 1 else f"{clock(a['start_time'])} to {clock(a['end_time'])}"
     lead = f"{a['severity']}: {h.label.lower()} expected" if a["certainty"] == "likely" else \
         f"{a['severity']}: {h.label.lower()} possible but not certain"
@@ -45,7 +66,11 @@ def alert(ctx: Context, run_id: str) -> dict:
     previous = ctx.ledger.query("SELECT * FROM alerts WHERE author!='template' AND "
                                 "run_id=(SELECT run_id FROM alerts ORDER BY id DESC LIMIT 1)")
     rows, authors = [], set()
-    for a in detect(forecast, (read_json(state_dir() / "training_report.json", {}) or {}).get("alert_cuts")):
+    trained = read_json(state_dir() / "training_report.json", {}) or {}
+    found = detect(forecast, trained.get("alert_cuts"))
+    if not any(a["hazard"] == "precipitation" for a in found):
+        found += rain_watch(ctx, forecast, (trained.get("rain_watch") or {}).get("cut"))
+    for a in found:
         text, author = templates(a), "template"
         same = previous[(previous.hazard == a["hazard"]) & (previous.severity == a["severity"])
                         & (previous.certainty == a["certainty"]) & (previous.start_time == iso(a["start_time"]))

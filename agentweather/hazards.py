@@ -124,6 +124,16 @@ def tune_cuts(hazard: Hazard, truth: np.ndarray, forecast: np.ndarray, min_event
     return out
 
 
+def tune_watch(total: np.ndarray, heavy: np.ndarray, min_events: int = 15) -> float | None:
+    """Rain total in the published weather forecast above which a day-long heavy-rain watch is issued: the
+    best F1 score on validation. None when validation holds too few such days."""
+    if heavy.sum() < min_events:
+        return None
+    cuts = np.linspace(1, 20, 191)
+    score = [2 * ((total >= c) & heavy).sum() / max((total >= c).sum() + heavy.sum(), 1) for c in cuts]
+    return round(float(cuts[int(np.argmax(score))]), 1)
+
+
 def detect(forecast: pd.DataFrame, cuts: dict | None = None) -> list[dict]:
     """Alerts in a 24-hour forecast: 'likely' from the central forecast, 'possible' when only the
     upper end of the 80 % interval reaches Warning level or above. With `cuts` from tune_cuts, the

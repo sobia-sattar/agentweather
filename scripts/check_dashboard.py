@@ -12,7 +12,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-PAGES = {"": ["Weather report", "Alerts", "Next 24 hours", "Humidity", "UV index", "Wind", "Precipitation", "AQI"],
+PAGES = {"": ["Observations to", "Weather report", "Alerts", "Next 24 hours", "Humidity", "UV index", "Wind", "Precipitation", "AQI"],
          "history": ["hourly records from", "Data quality"], "models": ["Selected models", "RMSE", "Champion and challenger"],
          "drivers": ["Average effect on the forecast"], "drift": ["Data drift", "Model drift"],
          "agents": ["Forecast Agent", "Alert Agent", "Weather Report Agent", "Drift Agent", "Failed calls"]}
