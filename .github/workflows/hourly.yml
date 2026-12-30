@@ -8,6 +8,10 @@ on:
         description: Test the drift alarm (alert the team and start training) without real drift
         type: boolean
         default: false
+      new_report:
+        description: Publish a new bulletin even if none is due
+        type: boolean
+        default: false
 permissions: {contents: write, actions: write, issues: write}
 concurrency: {group: agentweather-state, cancel-in-progress: false}
 jobs:
@@ -48,7 +52,7 @@ jobs:
             gh workflow run train.yml
             exit 0
           fi
-          python -m agentweather hourly --retrain signal ${{ github.event_name == 'schedule' && '--skip-if-fresh' || '' }}
+          python -m agentweather hourly --retrain signal ${{ github.event_name == 'schedule' && '--skip-if-fresh' || '' }} ${{ inputs.new_report && '--new-report' || '' }}
       - name: Publish state
         if: always() && hashFiles('state/ledger.db') != ''
         run: scripts/state.sh push

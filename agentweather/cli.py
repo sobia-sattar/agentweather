@@ -30,6 +30,7 @@ def main(argv=None) -> None:
     h.add_argument("--retrain", choices=["local", "signal"], default="local",
                    help="local: retrain here on drift; signal: write retrain=true to GITHUB_OUTPUT")
     h.add_argument("--skip-if-fresh", action="store_true", help="do nothing if this hour already has a forecast")
+    h.add_argument("--new-report", action="store_true", help="publish a bulletin even if none is due")
     r = sub.add_parser("replay", help="issue out-of-sample forecasts for recent days")
     r.add_argument("--days", type=int, default=14)
     sub.add_parser("results", help="write docs/RESULTS.md from stored results")
@@ -78,7 +79,7 @@ def run(args) -> None:
         def retrain():
             from .training import train
             return {"training_id": train(data, ledger, registry)["training_id"]}
-        run_id, outcomes = run_agents(Context(data, ledger, registry, station),
+        run_id, outcomes = run_agents(Context(data, ledger, registry, station, new_report=args.new_report),
                                       retrain if args.retrain == "local" else None)
         store.mirror_logs(ledger)
         ledger.prune()
