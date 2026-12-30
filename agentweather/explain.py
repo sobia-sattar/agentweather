@@ -16,9 +16,10 @@ SAMPLES = 400
 
 
 def explain_target(data: Dataset, target: str, winner: str, fit_origins, sample_origins) -> dict:
-    surrogate = winner != "gradient_boosting"
-    model = make("gradient_boosting", target).fit(data, fit_origins)
-    cube, names = data.tensor(target, sample_origins)
+    explained = "guided_boosting" if winner.startswith("guided_") else "gradient_boosting"
+    surrogate = winner != explained
+    model = make(explained, target).fit(data, fit_origins)
+    cube, names = model.cube(data, sample_origins)
     rng = np.random.default_rng(0)
     rows = cube.reshape(-1, cube.shape[-1])
     rows = rows[rng.choice(len(rows), min(SAMPLES, len(rows)), replace=False)]
@@ -28,6 +29,6 @@ def explain_target(data: Dataset, target: str, winner: str, fit_origins, sample_
         values = values[..., 1]
     importance = np.abs(values).mean(axis=0)
     top = np.argsort(importance)[::-1][:12]
-    return {"model": "gradient_boosting", "winner": winner, "surrogate": surrogate, "samples": len(rows),
+    return {"model": explained, "winner": winner, "surrogate": surrogate, "samples": len(rows),
             "features": [{"name": names[i], "importance": importance[i],
                           "shap": values[:150, i].tolist(), "value": np.nan_to_num(rows[:150, i]).tolist()} for i in top]}

@@ -89,15 +89,45 @@ def heat_index(temp_c, humidity):
     return (np.where((simple + t) / 2 >= 80, full, simple) - 32) * 5 / 9
 
 
-def level(hazard: Hazard, value: float) -> int:
+def level(hazard: Hazard, value: float, limits: tuple | None = None) -> int:
     """-1 for no hazard, otherwise an index into LEVELS."""
-    hit = [i for i, limit in enumerate(hazard.limits) if limit is not None and hazard.sign * value >= hazard.sign * limit]
+    hit = [i for i, limit in enumerate(limits or hazard.limits) if limit is not None and hazard.sign * value >= hazard.sign * limit]
     return max(hit, default=-1)
 
 
-def detect(forecast: pd.DataFrame) -> list[dict]:
+def tune_cuts(hazard: Hazard, truth: np.ndarray, forecast: np.ndarray, min_events: int = 60) -> dict[str, list]:
+    """Forecast values at which to alert, chosen on validation data only.
+
+    Forecasts smooth out peaks, so waiting for the forecast itself to pass a limit misses most
+    events. For each level, 'likely' takes the cut with the best F1 score (misses and false alarms
+    count alike) and 'possible' the best F2 (a miss counts more). The official limit is kept where
+    validation holds too few events to judge."""
+    out = {"likely": list(hazard.limits), "possible": list(hazard.limits)}
+    ok = np.isfinite(truth) & np.isfinite(forecast)
+    y, p = truth[ok], forecast[ok]
+    for i, limit in enumerate(hazard.limits):
+        if limit is None or hazard.sign < 0 or (y >= limit).sum() < min_events:
+            continue
+        cuts, event = np.linspace(0.6 * limit, limit, 81), y >= limit
+        for kind, beta in (("likely", 1), ("possible", 2)):
+            scores = []
+            for cut in cuts:
+                hit = ((p >= cut) & event).sum()
+                wrong, missed = ((p >= cut) & ~event).sum(), ((p < cut) & event).sum()
+                scores.append((1 + beta ** 2) * hit / max((1 + beta ** 2) * hit + beta ** 2 * missed + wrong, 1))
+            out[kind][i] = round(float(cuts[int(np.argmax(scores))]), 2)
+    for values in out.values():                       # a higher level never triggers before a lower one
+        for i in range(1, len(values)):
+            if values[i] is not None and values[i - 1] is not None:
+                values[i] = max(values[i], values[i - 1] + 0.01)
+    out["possible"] = [a if a is None else min(a, b) for a, b in zip(out["possible"], out["likely"])]
+    return out
+
+
+def detect(forecast: pd.DataFrame, cuts: dict | None = None) -> list[dict]:
     """Alerts in a 24-hour forecast: 'likely' from the central forecast, 'possible' when only the
-    upper end of the 80 % interval reaches Warning level or above."""
+    upper end of the 80 % interval reaches Warning level or above. With `cuts` from tune_cuts, the
+    validated cut-offs replace the raw limits and the central forecast is used for both."""
     bound = lambda col, side: np.array([(i.get(col) or [None, None])[side] or np.nan for i in forecast["intervals"]], float)
     same = {"cold": "temperature", "dry_air": "humidity"}
     central = {"heat": heat_index(forecast["temperature"], forecast["humidity"]),
@@ -107,15 +137,21 @@ def detect(forecast: pd.DataFrame) -> list[dict]:
     alerts = []
     for key, hazard in HAZARDS.items():
         for certainty, values, floor in (("likely", central[key], 0), ("possible", upper[key], 1)):
+            tuned = (cuts or {}).get(key)
+            if tuned and tuned["likely"] != list(hazard.limits):
+                values, limits = central[key], tuned[certainty]
+            else:
+                limits = hazard.limits
             values = np.nan_to_num(np.asarray(values, float), nan=-1e9 * hazard.sign)
-            levels = np.array([level(hazard, v) for v in values])
+            levels = np.array([level(hazard, v, limits) for v in values])
             if levels.max() < floor:
                 continue
-            hours = np.flatnonzero(levels >= floor)
+            hours, limit = np.flatnonzero(levels >= floor), hazard.limits[levels.max()]
             alerts.append({"hazard": key, "severity": LEVELS[levels.max()], "certainty": certainty,
                            "start_time": forecast["target_time"].iloc[hours[0]],
                            "end_time": forecast["target_time"].iloc[hours[-1]],
                            "peak": round(float((values * hazard.sign).max() * hazard.sign), 1),
-                           "peak_time": forecast["target_time"].iloc[int((values * hazard.sign).argmax())], "hours": len(hours)})
+                           "peak_time": forecast["target_time"].iloc[int((values * hazard.sign).argmax())], "hours": len(hours),
+                           "limit": limit})
             break
     return sorted(alerts, key=lambda a: (a["certainty"] != "likely", -LEVELS.index(a["severity"])))

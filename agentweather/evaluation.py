@@ -38,10 +38,10 @@ def direction_mae(u, v, pu, pv, min_speed: float = 5.0) -> float | None:
     return float(np.nanmean(diff))
 
 
-def event_scores(y: np.ndarray, p: np.ndarray, threshold: float) -> dict:
-    """How well 'forecast crosses the alert threshold' matches 'it really did'."""
+def event_scores(y: np.ndarray, p: np.ndarray, threshold: float, cut: float | None = None) -> dict:
+    """How well 'the forecast reaches `cut`' (default: the threshold) matches 'the threshold was crossed'."""
     ok = ~np.isnan(y) & ~np.isnan(p)
-    actual, forecast = y[ok] >= threshold, p[ok] >= threshold
+    actual, forecast = y[ok] >= threshold, p[ok] >= (threshold if cut is None else cut)
     tp, fp, fn = int((actual & forecast).sum()), int((~actual & forecast).sum()), int((actual & ~forecast).sum())
     return {"threshold": threshold, "events": tp + fn, "hits": tp, "false_alarms": fp, "misses": fn,
             "precision": tp / (tp + fp) if tp + fp else None, "recall": tp / (tp + fn) if tp + fn else None}

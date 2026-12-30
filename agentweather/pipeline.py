@@ -27,7 +27,7 @@ def build_dataset(store: FeatureStore) -> Dataset:
         raise SystemExit("No observations yet. Run: python -m agentweather backfill")
     inputs, truth, quality = prepare(raw)
     write_json(state_dir() / "data_quality.json", quality.to_dict())
-    return Dataset.build(inputs, truth)
+    return Dataset.build(inputs, truth, store.read("guidance"))
 
 
 def backfill(store: FeatureStore, ledger: Ledger, start: str | None = None) -> Dataset:
@@ -37,6 +37,7 @@ def backfill(store: FeatureStore, ledger: Ledger, start: str | None = None) -> D
     store.upsert("observations", history)
     store.upsert("observations", sources.fetch_recent(config()["data"]["refresh_days"], ledger))
     _fuse(store, ledger, {})
+    _guidance(store, ledger)
     data = build_dataset(store)
     store.upsert("features", data.features)
     return data
@@ -58,6 +59,17 @@ def _fuse(store: FeatureStore, ledger: Ledger, station: dict) -> None:
         store.upsert("observations", sources.fuse(part, pollution, station))
 
 
+def _guidance(store: FeatureStore, ledger: Ledger) -> None:
+    """Published day-ahead forecasts, reaching one day past the newest observation."""
+    try:
+        old = store.read("guidance")
+        start = date.fromisoformat(str(config()["data"]["guidance_start"])) if old is None else \
+            (old.index[-1] - timedelta(days=5)).date()
+        store.upsert("guidance", sources.fetch_guidance(start, now_utc().date() + timedelta(days=2), ledger))
+    except Exception as exc:              # guided models then fall back to yesterday's values
+        log.warning("forecast guidance unavailable: %s", exc)
+
+
 def _refresh(store: FeatureStore, ledger: Ledger, old: pd.DataFrame) -> tuple[Dataset, dict]:
     days = config()["data"]["refresh_days"]
     behind = (pd.Timestamp(now_utc()) - old.index[-1]).days + 2
@@ -70,6 +82,7 @@ def _refresh(store: FeatureStore, ledger: Ledger, old: pd.DataFrame) -> tuple[Da
     store.upsert("observations", sources.fetch_recent(recent, ledger))
     station = _station(ledger)
     _fuse(store, ledger, station)
+    _guidance(store, ledger)
     data = build_dataset(store)
     store.upsert("features", data.features.iloc[-24 * max(days, behind):])
     return data, station

@@ -65,7 +65,8 @@ LABEL = {k: t.label for k, t in TARGETS.items()} | {"pm2_5": "PM2.5", "pm10": "P
          "cloud_cover": "Cloud cover", "dew_point": "Dew point", "ozone": "Ozone", "heat": "Heat index"}
 MODEL = {"persistence": "Persistence (baseline)", "seasonal_naive": "Same hour yesterday (baseline)",
          "climatology": "Climatology (baseline)", "ridge": "Ridge regression", "logistic": "Logistic regression",
-         "random_forest": "Random forest", "gradient_boosting": "Gradient boosting", "sarimax": "SARIMAX", "lstm": "LSTM"}
+         "random_forest": "Random forest", "gradient_boosting": "Gradient boosting", "sarimax": "SARIMAX", "lstm": "LSTM",
+         "guided_ridge": "Guided ridge", "guided_logistic": "Guided logistic", "guided_boosting": "Guided boosting"}
 COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 SEVERITY = {"Advisory": "warning", "Warning": "serious", "Severe": "critical", "Emergency": "critical"}
 
@@ -128,6 +129,14 @@ def report_json() -> dict:
 
 
 def feature_name(raw: str) -> str:
+    guided = {"guidance_rain_max_7h": "Forecast rain, peak within 3 h", "guidance_rain_mean_7h": "Forecast rain, mean within 3 h",
+              "guidance_rain_total_24h": "Forecast rain, 24 h total", "guidance_wet_hours_24h": "Forecast wet hours, 24 h",
+              "guidance_error_24h": "Recent error of the weather forecast"}
+    if raw in guided:
+        return guided[raw]
+    if raw.startswith("guidance_"):
+        key = raw.removeprefix("guidance_")
+        return f"Weather forecast: {LABEL.get(key, key).lower()}"
     base = next((k for k in sorted(LABEL, key=len, reverse=True) if raw.startswith(k)), None)
     rest = raw[len(base):] if base else raw
     words = {"_now": " now", "target_hour_sin": "Hour of day (sine)", "target_hour_cos": "Hour of day (cosine)",
@@ -365,12 +374,20 @@ def models_page():
     if rep.get("alert_quality"):
         st.subheader("Alert quality on the test year")
         st.caption("Compares hours forecast to cross each alert threshold with hours that did.")
-        wide = rep.get("alert_coverage", {})
-        q = pd.DataFrame([{"Metric": LABEL[k], "Threshold": v["threshold"], "Actual hours": v["events"], "Hits": v["hits"],
-                           "Misses": v["misses"], "False alarms": v["false_alarms"], "Precision": v["precision"], "Recall": v["recall"],
-                           "Recall with possible alerts": wide.get(k, {}).get("recall"), "Precision with possible alerts": wide.get(k, {}).get("precision")}
-                          for k, v in rep["alert_quality"].items()])
-        st.dataframe(q, hide_index=True, width="stretch", column_config={k: st.column_config.NumberColumn(format="%.2f") for k in ("Precision", "Recall", "Recall with possible alerts", "Precision with possible alerts")})
+        if rep.get("alert_quality_tuned"):
+            st.caption("Forecasts smooth out peaks, so alerts trigger at a cut-off below the official limit. Cut-offs were chosen on the "
+                       "validation year and scored once here.")
+            q = pd.DataFrame([{"Metric": LABEL[k], "Certainty": kind.capitalize(), "Limit": v["threshold"], "Alerts at": v["cut"],
+                               "Actual hours": v["events"], "Hits": v["hits"], "Misses": v["misses"], "False alarms": v["false_alarms"],
+                               "Precision": v["precision"], "Recall": v["recall"],
+                               "Recall without tuning": rep["alert_quality"].get(k, {}).get("recall") if kind == "likely" else None}
+                              for k, both in rep["alert_quality_tuned"].items() for kind, v in both.items()])
+        else:
+            q = pd.DataFrame([{"Metric": LABEL[k], "Limit": v["threshold"], "Actual hours": v["events"], "Hits": v["hits"],
+                               "Misses": v["misses"], "False alarms": v["false_alarms"], "Precision": v["precision"], "Recall": v["recall"]}
+                              for k, v in rep["alert_quality"].items()])
+        st.dataframe(q, hide_index=True, width="stretch", column_config={
+            k: st.column_config.NumberColumn(format="%.2f") for k in ("Precision", "Recall", "Recall without tuning")})
 
 
 def explain_page():
@@ -385,7 +402,7 @@ def explain_page():
         st.error(f"The explanation failed: {e['error']}")
         return
     if e["surrogate"]:
-        st.info(f"{MODEL[e['winner']]} makes this forecast. SHAP here explains the gradient boosting model trained on the same "
+        st.info(f"{MODEL[e['winner']]} makes this forecast. SHAP here explains the {MODEL[e['model']].lower()} model trained on the same "
                 "data, so read it as what the data supports, not as the selected model's own reasoning.")
     a, b = st.columns([2, 3], gap="large")
     unit = UNIT.get(target, "") or ("log-odds" if target == "rain_prob" else "")

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import json
 
+from ..config import state_dir
 from ..hazards import AUDIENCES, HAZARDS, detect
 from ..ledger import iso, now_utc
 from ..llm import ask, ungrounded_numbers
+from ..util import read_json
 from .context import Context, clock
 
 SYSTEM = """You write public safety alerts for Karachi. The user sends JSON with three messages: public, sensitive and
@@ -23,6 +25,8 @@ def templates(a: dict) -> dict[str, str]:
         f"{a['severity']}: {h.label.lower()} possible but not certain"
     edge = "reaching" if h.sign > 0 else "falling to"
     lead = f"{lead} {when}, {edge} about {a['peak']:g} {h.unit} at {clock(a['peak_time'])}."
+    if h.sign * a["peak"] < h.sign * a.get("limit", a["peak"]):      # triggered by a validated cut-off below the limit
+        lead += f" Forecasts this high often end up above the {a['limit']:g} limit."
     return {k: f"{lead} {getattr(h, k)}" for k in AUDIENCES}
 
 
@@ -41,7 +45,7 @@ def alert(ctx: Context, run_id: str) -> dict:
     previous = ctx.ledger.query("SELECT * FROM alerts WHERE author!='template' AND "
                                 "run_id=(SELECT run_id FROM alerts ORDER BY id DESC LIMIT 1)")
     rows, authors = [], set()
-    for a in detect(forecast):
+    for a in detect(forecast, (read_json(state_dir() / "training_report.json", {}) or {}).get("alert_cuts")):
         text, author = templates(a), "template"
         same = previous[(previous.hazard == a["hazard"]) & (previous.severity == a["severity"])
                         & (previous.certainty == a["certainty"]) & (previous.start_time == iso(a["start_time"]))

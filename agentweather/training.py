@@ -24,7 +24,7 @@ from .drift import calibrate
 from .evaluation import by_horizon, direction_mae, event_scores, score
 from .explain import explain_target
 from .features import HISTORY_HOURS, Dataset
-from .hazards import THRESHOLDS, heat_index
+from .hazards import HAZARDS, THRESHOLDS, heat_index, tune_cuts
 from .ledger import Ledger, iso, now_utc
 from .models.base import FAMILIES, candidates, make
 from .registry import ModelRegistry
@@ -70,12 +70,12 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
               "windows": {k: [iso(a), iso(b)] for k, (a, b) in windows.items()},
               "origins": {"train": len(fit_origins), **{k: len(v) for k, v in evals.items()}, "gate": len(gate)},
               "targets": {}}
-    test_predictions, test_upper, explanations = {}, {}, {}
+    val_predictions, test_predictions, test_upper, explanations = {}, {}, {}, {}
 
     for target in targets or TARGETS:
         rows, scores, preds = [], {}, {}
         truth = {k: data.y(target, o) for k, o in evals.items()}
-        for name in candidates(target):
+        for name in candidates(target, data.guidance is not None):
             if include and name not in include:
                 continue
             began = time.perf_counter()
@@ -101,6 +101,7 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
         baseline = min((n for n in scores if FAMILIES[n] == "Baseline"),
                        key=lambda n: primary(target, scores[n]["validation"]))
         test_predictions[target] = preds[winner]["test"]
+        val_predictions[target] = preds[winner]["validation"]
         base_test = primary(target, scores[baseline]["test"])
         skill = 1 - primary(target, scores[winner]["test"]) / base_test if base_test else None
         yesterday = scores.get("seasonal_naive")
@@ -154,6 +155,18 @@ def train(data: Dataset, ledger: Ledger, registry: ModelRegistry | None = None, 
         report["alert_coverage"]["heat"] = event_scores(
             heat_index(data.y("temperature", test), data.y("humidity", test)),
             heat_index(test_upper["temperature"], test_predictions["humidity"]), THRESHOLDS["heat"])
+    # Alert cut-offs: chosen on validation, then scored once on the untouched test year.
+    report["alert_cuts"], report["alert_quality_tuned"] = {}, {}
+    for key, limit in THRESHOLDS.items():
+        need = ("temperature", "humidity") if key == "heat" else (key,)
+        if not set(need) <= set(val_predictions):
+            continue
+        series = lambda source: heat_index(*(source(n) for n in need)) if key == "heat" else source(key)
+        cuts = tune_cuts(HAZARDS[key], series(lambda n: data.y(n, evals["validation"])), series(val_predictions.get))
+        report["alert_cuts"][key] = cuts
+        i, y, p = HAZARDS[key].limits.index(limit), series(lambda n: data.y(n, test)), series(test_predictions.get)
+        report["alert_quality_tuned"][key] = {k: {**event_scores(y, p, limit, cuts[k][i]), "cut": cuts[k][i]}
+                                              for k in ("likely", "possible")}
     report["drift_thresholds"] = calibrate(data)
     write_json(state_dir() / "training_report.json", report)
     write_json(state_dir() / "explanations.json", explanations)

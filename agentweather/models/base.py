@@ -30,6 +30,7 @@ FAMILIES = {
     "persistence": "Baseline", "seasonal_naive": "Baseline", "climatology": "Baseline",
     "ridge": "Linear", "logistic": "Linear", "random_forest": "Bagged trees",
     "gradient_boosting": "Boosted trees", "sarimax": "Statistical", "lstm": "Deep learning",
+    "guided_ridge": "Linear", "guided_logistic": "Linear", "guided_boosting": "Boosted trees",
 }
 
 
@@ -37,7 +38,7 @@ def make(name: str, target: str) -> Forecaster:
     # Imported on demand so that serving a tree model never needs PyTorch.
     if name in ("persistence", "seasonal_naive", "climatology"):
         from . import naive as module
-    elif name in ("ridge", "logistic", "random_forest", "gradient_boosting"):
+    elif name in ("ridge", "logistic", "random_forest", "gradient_boosting") or name.startswith("guided_"):
         from . import tabular as module
     elif name == "sarimax":
         from . import sarimax as module
@@ -48,7 +49,10 @@ def make(name: str, target: str) -> Forecaster:
     return module.MODELS[name](target)
 
 
-def candidates(target: str) -> list[str]:
+def candidates(target: str, guidance: bool = False) -> list[str]:
+    extra = (["guided_logistic" if TARGETS[target].kind == "probability" else "guided_ridge", "guided_boosting"]
+             if guidance else [])
     if TARGETS[target].kind == "probability":
-        return ["persistence", "seasonal_naive", "climatology", "logistic", "random_forest", "gradient_boosting", "lstm"]
-    return ["persistence", "seasonal_naive", "ridge", "random_forest", "gradient_boosting", "sarimax", "lstm"]
+        return ["persistence", "seasonal_naive", "climatology", "logistic", "random_forest", "gradient_boosting", "lstm",
+                *extra]
+    return ["persistence", "seasonal_naive", "ridge", "random_forest", "gradient_boosting", "sarimax", "lstm", *extra]

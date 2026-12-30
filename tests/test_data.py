@@ -94,6 +94,7 @@ def test_outage_uses_recent_data_but_refuses_stale_data(state, ledger, monkeypat
         raise http.ApiError("down")
     monkeypatch.setattr(sources, "fetch_recent", down)
     monkeypatch.setattr(sources, "fetch_history", down)
+    monkeypatch.setattr(sources, "fetch_guidance", down)
     store, now = FeatureStore(), pd.Timestamp.now(tz="UTC").floor("h")
     recent = raw.iloc[-600:].copy()
     recent.index = pd.date_range(end=now - pd.Timedelta(hours=3), periods=600, freq="h", name="time")
@@ -112,6 +113,7 @@ def test_ingest_extends_history(state, ledger, monkeypatch, raw):
     full.index = pd.date_range(end=now, periods=600, freq="h", name="time")
     FeatureStore().upsert("observations", full.iloc[:-30])
     monkeypatch.setattr(sources, "fetch_recent", lambda days, ledger=None: full.iloc[-24 * days:])
+    monkeypatch.setattr(sources, "fetch_guidance", lambda *a: (_ for _ in ()).throw(http.ApiError("down")))
     data, _ = pipeline.ingest(FeatureStore(), ledger)
     assert data.index[-1] == now and len(data.index) == 600
     assert FeatureStore().read("features").index[-1] == now

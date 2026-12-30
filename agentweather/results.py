@@ -48,6 +48,13 @@ def write_results(ledger: Ledger):
         out.append(_table(["Metric", "Threshold", "Actual hours", "Covered", "Missed", "False alarms", "Precision", "Recall"], [
             ["Heat index" if t == "heat" else TARGETS[t].label, q["threshold"], q["events"], q["hits"], q["misses"],
              q["false_alarms"], _f(q["precision"], 2), _f(q["recall"], 2)] for t, q in rep["alert_coverage"].items()]))
+    if rep.get("alert_quality_tuned"):
+        out.append("Alerts as issued, with cut-offs chosen on the validation year only:\n")
+        out.append(_table(["Metric", "Certainty", "Limit", "Alert when forecast reaches", "Actual hours", "Hits", "Misses",
+                           "False alarms", "Precision", "Recall"], [
+            ["Heat index" if t == "heat" else TARGETS[t].label, kind, v["threshold"], v["cut"], v["events"], v["hits"],
+             v["misses"], v["false_alarms"], _f(v["precision"], 2), _f(v["recall"], 2)]
+            for t, both in rep["alert_quality_tuned"].items() for kind, v in both.items()]))
     q = ledger.query
     for title, sql in (
         ("Agent performance", "SELECT agent, COUNT(*) runs, SUM(status='ok') ok, SUM(status='degraded') degraded, SUM(status='failed') failed, "

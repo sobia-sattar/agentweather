@@ -24,6 +24,7 @@ RAW_COLUMNS = [*WEATHER.values(), *AIR.values()]
 
 HISTORY_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 RECENT_URL = "https://api.open-meteo.com/v1/forecast"
+GUIDANCE_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
 AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 
 
@@ -97,6 +98,30 @@ def fetch_aqicn(ledger: Ledger | None = None) -> dict | None:
     return {"observed_at": iso(d["time"]["iso"]), "aqi": aqi, "dominant": d.get("dominentpol"),
             "place": d.get("city", {}).get("name"),
             "pollutants": {k: v.get("v") for k, v in d.get("iaqi", {}).items()}}
+
+
+GUIDANCE = {"temperature_2m": "temperature", "relative_humidity_2m": "humidity", "precipitation": "precipitation",
+            "cloud_cover": "cloud_cover", "surface_pressure": "pressure", "wind_speed_10m": "wind_speed",
+            "wind_direction_10m": "wind_direction"}
+
+
+def fetch_guidance(start: date, end: date, ledger: Ledger | None = None) -> pd.DataFrame:
+    """Archived weather-model forecasts, indexed by the hour they describe.
+
+    Columns ending in _d1 were issued at least 24 hours before that hour, _d2 at least 48 hours."""
+    names = {f"{api}_previous_day{d}": f"{name}_d{d}" for d in (1, 2) for api, name in GUIDANCE.items()}
+    parts, cursor = [], start
+    while cursor <= end:
+        stop = min(cursor + timedelta(days=182), end)
+        parts.append(_hourly("open-meteo-guidance", GUIDANCE_URL, names,
+                             {"start_date": cursor.isoformat(), "end_date": stop.isoformat(), "wind_speed_unit": "kmh"},
+                             ledger))
+        cursor = stop + timedelta(days=1)
+    frame = pd.concat(parts)
+    for d in (1, 2):
+        frame[f"wind_u_d{d}"], frame[f"wind_v_d{d}"] = wind_components(frame[f"wind_speed_d{d}"],
+                                                                       frame.pop(f"wind_direction_d{d}"))
+    return frame
 
 
 OW_POLLUTION = {"pm2_5": "ow_pm2_5", "pm10": "ow_pm10", "o3": "ow_ozone", "no2": "ow_no2"}

@@ -17,7 +17,8 @@ log = logging.getLogger(__name__)
 LOG_TABLES = {"forecasts": "issued_at", "agent_runs": "started_at", "llm_calls": "called_at", "failure_log": "failed_at",
               "alerts": "issued_at", "reports": "issued_at", "drift_events": "checked_at",
               "retrain_requests": "requested_at", "promotions": "decided_at", "model_performance": "recorded_at"}
-FEATURE_GROUPS = {"observations": "Hourly raw observations", "features": "Engineered features, one row per hour"}
+FEATURE_GROUPS = {"observations": "Hourly raw observations", "features": "Engineered features, one row per hour",
+                  "guidance": "Day-ahead weather-model forecasts, by the hour they describe"}
 
 
 @lru_cache

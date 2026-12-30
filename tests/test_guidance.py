@@ -1,0 +1,91 @@
+"""Forecast guidance and alert cut-offs: useful, and free of leakage. Weather here is synthetic."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from agentweather.agents.alert import templates
+from agentweather.features import FRESH_HOURS, GUIDED, Dataset
+from agentweather.hazards import HAZARDS, detect, tune_cuts
+from agentweather.models.base import candidates, make
+from agentweather.quality import prepare
+from agentweather.training import splits
+
+NAMES = [("rain_prob", "guided_boosting"), ("rain_prob", "guided_logistic"), ("temperature", "guided_ridge"),
+         ("temperature", "guided_boosting"), ("wind_speed", "guided_ridge"), ("aqi", "guided_boosting")]
+
+
+def make_guidance(inputs):
+    rng, out = np.random.default_rng(5), {}
+    for d, noise in ((1, 0.3), (2, 0.5)):
+        for v in GUIDED:
+            out[f"{v}_d{d}"] = inputs[v] + rng.normal(0, noise * inputs[v].std(), len(inputs))
+        out[f"precipitation_d{d}"] = out[f"precipitation_d{d}"].clip(lower=0)
+    return pd.DataFrame(out, index=inputs.index)
+
+
+@pytest.fixture(scope="module")
+def guided(raw):
+    inputs, truth, _ = prepare(raw)
+    g = make_guidance(inputs)
+    g.iloc[:500] = np.nan                                   # the archive starts later than the observations
+    return Dataset.build(inputs, truth, g)
+
+
+@pytest.mark.parametrize("target,name", NAMES)
+def test_guidance_not_yet_published_is_never_used(guided, raw, target, name):
+    """Spoil every observation after t, and every guidance value whose run was not out by t."""
+    t = 8000
+    w = splits(guided.index)
+    model = make(name, target).fit(guided, guided.origins(*w["train"], 3))
+    spoiled, g = raw.copy(), guided.guidance.iloc[:len(raw)].copy()
+    rng = np.random.default_rng(1)
+    spoiled.iloc[t + 1:] = rng.uniform(1, 90, spoiled.iloc[t + 1:].shape)
+    d1 = [c for c in g if c.endswith("_d1")]
+    d2 = [c for c in g if c.endswith("_d2")]
+    g.iloc[t + FRESH_HOURS + 1:, g.columns.get_indexer(d1)] = 1e4      # started less than 8 h before t
+    g.iloc[t + 25:, g.columns.get_indexer(d2)] = 1e4
+    inputs, truth, _ = prepare(spoiled)
+    dirty = Dataset.build(inputs, truth, g)
+    np.testing.assert_allclose(model.predict(guided, np.array([t])), model.predict(dirty, np.array([t])), rtol=1e-5)
+
+
+def test_guided_rain_beats_unguided(guided):
+    w = splits(guided.index)
+    fit, test = guided.origins(*w["train"], 3), guided.origins(*w["test"], 13)
+    y = guided.y("rain_prob", test)
+    brier = lambda n: np.nanmean((make(n, "rain_prob").fit(guided, fit).predict(guided, test) - y) ** 2)
+    assert brier("guided_boosting") < 0.9 * brier("gradient_boosting")
+
+
+def test_missing_guidance_still_gives_a_forecast(guided, data):
+    w = splits(guided.index)
+    model = make("guided_ridge", "temperature").fit(guided, guided.origins(*w["train"], 3))
+    p = model.predict(data, np.array([len(data.index) - 1]))           # dataset without guidance
+    assert np.isfinite(p).all() and p.shape == (1, 24)
+    with pytest.raises(ValueError):
+        make("guided_ridge", "temperature").fit(data, data.origins(step=50))
+
+
+def test_guided_models_only_compete_when_guidance_exists():
+    assert not any(n.startswith("guided") for n in candidates("aqi"))
+    assert {"guided_logistic", "guided_boosting"} < set(candidates("rain_prob", True))
+
+
+def test_cuts_raise_recall_and_respect_order():
+    rng = np.random.default_rng(0)
+    truth = rng.gamma(9, 11, 20000)
+    smooth = 60 + 0.4 * truth + rng.normal(0, 6, len(truth))           # a forecast that flattens peaks
+    cuts = tune_cuts(HAZARDS["aqi"], truth, smooth)
+    recall = lambda c: ((smooth >= c) & (truth >= 151)).sum() / (truth >= 151).sum()
+    assert recall(cuts["likely"][1]) > recall(151) and cuts["possible"][1] <= cuts["likely"][1] < 151
+    assert cuts["likely"][0] < cuts["likely"][1] and cuts["likely"][3] == 301      # too few events: official limit kept
+
+
+def test_early_alert_says_why():
+    f = pd.DataFrame({"aqi": [140.0] * 24, "temperature": 25.0, "humidity": 50.0, "precipitation": 0.0, "uv_index": 3.0,
+                      "wind_speed": 10.0, "target_time": pd.date_range("2026-07-01", periods=24, freq="h", tz="UTC"),
+                      "intervals": [{}] * 24})
+    cuts = {"aqi": {"likely": [100, 138, 201, 301], "possible": [95, 130, 201, 301]}}
+    a = detect(f, cuts)[0]
+    assert (a["severity"], a["certainty"], a["limit"]) == ("Warning", "likely", 151)
+    assert "above the 151 limit" in templates(a)["public"] and detect(f)[0]["severity"] == "Advisory"

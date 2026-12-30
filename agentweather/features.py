@@ -87,16 +87,24 @@ def target_series(truth: pd.DataFrame, target: str) -> pd.Series:
     return truth[target]
 
 
+GUIDED = ["temperature", "humidity", "precipitation", "cloud_cover", "pressure", "wind_speed", "wind_u", "wind_v"]
+FRESH_HOURS = 16        # weather models take hours to publish, so a day-old run is only trusted this far ahead
+
+
 @dataclass
 class Dataset:
     """Inputs, truth and everything models need to assemble rows, on one hourly index."""
     inputs: pd.DataFrame
     truth: pd.DataFrame
     features: pd.DataFrame
+    guidance: pd.DataFrame | None = None        # on the same index extended by 24 hours
 
     @classmethod
-    def build(cls, inputs: pd.DataFrame, truth: pd.DataFrame) -> "Dataset":
-        return cls(inputs, truth, origin_features(inputs))
+    def build(cls, inputs: pd.DataFrame, truth: pd.DataFrame, guidance: pd.DataFrame | None = None) -> "Dataset":
+        if guidance is not None:
+            hours = pd.date_range(inputs.index[0], periods=len(inputs) + HORIZON, freq="h")
+            guidance = guidance.reindex(hours)
+        return cls(inputs, truth, origin_features(inputs), guidance)
 
     @cached_property
     def wind_level(self) -> np.ndarray:
@@ -163,3 +171,45 @@ class Dataset:
         horizon = np.broadcast_to(np.arange(1, HORIZON + 1)[None, :, None], (len(origins), HORIZON, 1))
         cube = np.concatenate([base, aligned, cal, horizon], axis=2).astype(np.float32)
         return cube, [*self.features.columns, *a_names, *c_names, "horizon"]
+
+    # -- weather-model guidance ----------------------------------------------
+    def guidance_values(self, var: str, origins: np.ndarray) -> np.ndarray:
+        """Forecast of `var` for t+1..t+24 that was already published at t: (origins, 24).
+
+        A _d1 value for hour t+h comes from a run started by t+h-24. Up to h=16 that run is at least
+        8 hours old at t, time enough to be published. Beyond that the _d2 value is used."""
+        pos = origins[:, None] + np.arange(1, HORIZON + 1)
+        d1, d2 = (self.guidance[f"{var}_d{d}"].to_numpy(float)[pos] for d in (1, 2))
+        return np.where(np.arange(1, HORIZON + 1) <= FRESH_HOURS, d1, d2)
+
+    def has_guidance(self, origins: np.ndarray) -> np.ndarray:
+        if self.guidance is None:
+            return np.zeros(len(origins), bool)
+        return np.all([np.isfinite(self.guidance_values(v, origins)).all(axis=1) for v in GUIDED], axis=0)
+
+    def guidance_cube(self, target: str, origins: np.ndarray) -> tuple[np.ndarray, list[str]]:
+        """Guidance features (origins, 24, k). A missing value becomes the same hour yesterday."""
+        pos, cols, names = origins[:, None] + np.arange(1, HORIZON + 1) - 24, [], []
+        for var in GUIDED:
+            v = np.full(pos.shape, np.nan) if self.guidance is None else self.guidance_values(var, origins)
+            v = np.where(np.isfinite(v), v, self.inputs[var].to_numpy(float)[pos])
+            if var in WIND:
+                v = v / self.wind_level[origins][:, None]
+            cols.append(v)
+            names.append(f"guidance_{var}")
+        rain = cols[GUIDED.index("precipitation")]
+        padded = np.pad(rain, ((0, 0), (3, 3)), mode="edge")
+        around = np.lib.stride_tricks.sliding_window_view(padded, 7, axis=1)
+        cols += [around.max(axis=2), around.mean(axis=2), np.repeat(rain.sum(axis=1)[:, None], HORIZON, axis=1),
+                 np.repeat((rain >= WET_HOUR_MM).sum(axis=1)[:, None].astype(float), HORIZON, axis=1)]
+        names += ["guidance_rain_max_7h", "guidance_rain_mean_7h", "guidance_rain_total_24h", "guidance_wet_hours_24h"]
+        if target in GUIDED and self.guidance is not None:      # how far off guidance was over the last day
+            miss = self.inputs[target] - self.guidance[f"{target}_d1"].iloc[:len(self.inputs)]
+            bias = miss.rolling(24, min_periods=6).mean().fillna(0.0).to_numpy()[origins]
+        else:
+            bias = np.zeros(len(origins))
+        if target in WIND:
+            bias = bias / self.wind_level[origins]
+        cols.append(np.repeat(bias[:, None], HORIZON, axis=1))
+        names.append("guidance_error_24h")
+        return np.stack(cols, axis=-1).astype(np.float32), names

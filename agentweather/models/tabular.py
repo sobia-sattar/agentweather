@@ -10,6 +10,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from ..config import HORIZON, TARGETS, config
+from ..features import GUIDED
 from .base import Forecaster
 
 SEED = config()["training"]["random_state"]
@@ -25,21 +26,27 @@ class Tabular(Forecaster):
     def probability(self):
         return TARGETS[self.target].kind == "probability"
 
+    def cube(self, data, origins):
+        return data.tensor(self.target, origins)
+
+    def anchor(self, data, origins):
+        return data.anchor(self.target, origins)
+
     def fit(self, data, origins):
-        cube, self.feature_names = data.tensor(self.target, origins)
-        delta = (data.y(self.target, origins) - data.anchor(self.target, origins)) / data.scale(self.target, origins)
+        cube, self.feature_names = self.cube(data, origins)
+        delta = (data.y(self.target, origins) - self.anchor(data, origins)) / data.scale(self.target, origins)
         ok = ~np.isnan(delta)
         self.model = self.estimator()
         self.model.fit(cube[ok], delta[ok].astype(int) if self.probability else delta[ok])
         return self
 
     def raw(self, data, origins):
-        cube, _ = data.tensor(self.target, origins)
+        cube, _ = self.cube(data, origins)
         flat = cube.reshape(-1, cube.shape[-1])
         if self.probability:
             return self.model.predict_proba(flat)[:, 1].reshape(len(origins), HORIZON)
         delta = self.model.predict(flat).reshape(len(origins), HORIZON)
-        return delta * data.scale(self.target, origins) + data.anchor(self.target, origins)
+        return delta * data.scale(self.target, origins) + self.anchor(data, origins)
 
 
 class GradientBoosting(Tabular):
@@ -66,8 +73,8 @@ class PerHorizonLinear(Tabular):
     family = "Linear"
 
     def fit(self, data, origins):
-        cube, self.feature_names = data.tensor(self.target, origins)
-        delta = (data.y(self.target, origins) - data.anchor(self.target, origins)) / data.scale(self.target, origins)
+        cube, self.feature_names = self.cube(data, origins)
+        delta = (data.y(self.target, origins) - self.anchor(data, origins)) / data.scale(self.target, origins)
         self.models = []
         for h in range(HORIZON):
             ok = ~np.isnan(delta[:, h])
@@ -76,11 +83,11 @@ class PerHorizonLinear(Tabular):
         return self
 
     def raw(self, data, origins):
-        cube, _ = data.tensor(self.target, origins)
+        cube, _ = self.cube(data, origins)
         if self.probability:
             return np.stack([m.predict_proba(cube[:, h])[:, 1] for h, m in enumerate(self.models)], axis=1)
         delta = np.stack([m.predict(cube[:, h]) for h, m in enumerate(self.models)], axis=1)
-        return delta * data.scale(self.target, origins) + data.anchor(self.target, origins)
+        return delta * data.scale(self.target, origins) + self.anchor(data, origins)
 
 
 class RidgeModel(PerHorizonLinear):
@@ -99,4 +106,40 @@ class Logistic(PerHorizonLinear):
                              LogisticRegression(C=0.01, max_iter=400))
 
 
-MODELS = {m.name: m for m in (RidgeModel, Logistic, RandomForest, GradientBoosting)}
+class Guided:
+    """Adds published weather-model forecasts and learns to correct them for Karachi.
+
+    Fitted only on origins that have guidance (from 2024), so it never mixes the two regimes."""
+
+    def cube(self, data, origins):
+        base, names = data.tensor(self.target, origins)
+        extra, extra_names = data.guidance_cube(self.target, origins)
+        return np.concatenate([base, extra], axis=2), [*names, *extra_names]
+
+    def anchor(self, data, origins):
+        if self.target in GUIDED and self.target != "precipitation":
+            extra, names = data.guidance_cube(self.target, origins)
+            return extra[..., names.index(f"guidance_{self.target}")] * data.scale(self.target, origins)
+        return data.anchor(self.target, origins)
+
+    def fit(self, data, origins):
+        usable = origins[data.has_guidance(origins)]
+        if len(usable) < 300:
+            raise ValueError(f"only {len(usable)} training origins have guidance")
+        return super().fit(data, usable)
+
+
+class GuidedBoosting(Guided, GradientBoosting):
+    name = "guided_boosting"
+
+
+class GuidedRidge(Guided, RidgeModel):
+    name = "guided_ridge"
+
+
+class GuidedLogistic(Guided, Logistic):
+    name = "guided_logistic"
+
+
+MODELS = {m.name: m for m in (RidgeModel, Logistic, RandomForest, GradientBoosting, GuidedBoosting, GuidedRidge,
+                              GuidedLogistic)}
