@@ -1,6 +1,6 @@
 # Exploratory analysis: Karachi
 
-38,609 hourly records, 05 Aug 2022 to 30 Dec 2026, local time. Every number and figure is generated from the stored observations by `python -m agentweather eda`.
+38,611 hourly records, 05 Aug 2022 to 30 Dec 2026, local time. Every number and figure is generated from the stored observations by `python -m agentweather eda`.
 
 ## Summary
 
@@ -17,7 +17,7 @@
 
 ![AQI](eda/aqi.png)
 
-- Season: highest in Winter (Dec-Feb) (mean 111.29), lowest in Monsoon (Jun-Sep) (79.71).
+- Season: highest in Winter (Dec-Feb) (mean 111.28), lowest in Monsoon (Jun-Sep) (79.71).
 - Time of day: peaks at 19:00 (99.11), lowest at 10:00 (90.62).
 - Memory: correlation is 0.99 with the previous hour and 0.76 with the same hour yesterday. The same hour yesterday is a usable but weak baseline.
 - Hazard: 26.9% of hours are above 100 and 7.2% above 150.
@@ -43,7 +43,7 @@
 
 ![Humidity](eda/humidity.png)
 
-- Season: highest in Monsoon (Jun-Sep) (mean 77.66 %), lowest in Winter (Dec-Feb) (51.98 %).
+- Season: highest in Monsoon (Jun-Sep) (mean 77.66 %), lowest in Winter (Dec-Feb) (51.97 %).
 - Time of day: peaks at 06:00 (79.30 %), lowest at 13:00 (48.39 %).
 - Memory: correlation is 0.97 with the previous hour and 0.83 with the same hour yesterday. The same hour yesterday is a strong baseline.
 

@@ -19,7 +19,8 @@ REPORT_EVERY_HOURS = 24
 SYSTEM = """You are the weather editor of a respected newspaper. Write a bulletin for the next 24 hours from the JSON
 facts only. First line: a headline of at most 12 words, without markup. Then a blank line, then three short
 paragraphs in plain prose: the overall picture; air quality, humidity, UV and wind; rain and practical advice.
-Mention every active alert. Use only numbers that appear in the facts, and round sensibly. Never invent causes,
+Mention every active alert. Use only numbers that appear in the facts, and round sensibly. Give times in the 24-hour form of the facts,
+such as 19:00. Never invent causes,
 places, records or comparisons. 130 to 180 words. No lists, no markdown."""
 COMPASS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
 
@@ -60,9 +61,22 @@ def _with_unit(text: str, unit: str) -> str:
     return " ".join(g for m in re.finditer(NUMBER_WITH + unit, text) for g in m.groups() if g)
 
 
+def clock_24h(text: str) -> str:
+    """"2 pm" and "2:30 p.m." as "14:00" and "14:30", so they can be compared with the facts."""
+    def swap(m):
+        hour = int(m[1]) % 12 + (12 if m[3].lower().startswith("p") else 0)
+        return f"{hour:02d}:{m[2] or '00'}"
+    return re.sub(r"\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap]\.?m\b\.?)", swap, text, flags=re.I)
+
+
 def wrong_numbers(text: str, x: dict) -> list[str]:
     """Numbers the bulletin got wrong. A number with a unit must match a fact with that unit, in the
     figures or in an alert, so a humidity or AQI of 87 cannot excuse 'a high of 87 degrees'."""
+    text = clock_24h(text)
+    times = set(re.findall(r"\b\d\d:\d\d\b", json.dumps(x)))
+    odd = sorted(set(re.findall(r"\b\d\d:\d\d\b", text)) - times)
+    if odd:
+        return [f"{t} is not a time in the facts" for t in odd]
     alerts = " ".join(a["message"] for a in x["alerts"])
     facts_by_kind = {k: json.dumps(x[k]) for k in ("temperature_c", "wind_kmh", "rain")}
     facts_by_kind["percent"] = json.dumps([x["humidity_percent"], x["rain"]["highest_hourly_chance_percent"]])

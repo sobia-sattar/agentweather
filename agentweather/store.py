@@ -6,6 +6,7 @@ that has no local copy.
 from __future__ import annotations
 
 import logging
+import os
 from functools import lru_cache
 
 import pandas as pd
@@ -30,6 +31,8 @@ def hopsworks_project():
     except ImportError:
         log.warning("HOPSWORKS_API_KEY is set but the client is missing: pip install -r requirements-hopsworks.txt")
         return None
+    if not secret("HOPSWORKS_PROJECT"):
+        os.environ.pop("HOPSWORKS_PROJECT", None)      # GitHub sets unset secrets to "", which the client takes as a name
     return hopsworks.login(api_key_value=secret("HOPSWORKS_API_KEY"), project=secret("HOPSWORKS_PROJECT"))
 
 

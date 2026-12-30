@@ -248,3 +248,13 @@ def test_bulletin_without_a_headline_gets_the_factual_one(ctx, monkeypatch):
     second, _ = run_agents(ctx)
     row = ctx.ledger.query("SELECT * FROM reports WHERE run_id=?", (second,)).iloc[0]
     assert row.author.startswith("openai/") and row.headline == headline and row.body == " ".join(body.split())
+
+
+def test_clock_times_in_a_bulletin_must_match_the_facts():
+    from agentweather.agents.report import clock_24h, wrong_numbers
+    assert clock_24h("from 11 am to 5 pm, 12 am, 12:30 p.m.") == "from 11:00 to 17:00, 00:00, 12:30"
+    x = {"temperature_c": {"high": 23, "high_at": "Thu 15:00"}, "wind_kmh": {}, "humidity_percent": {"low": 13},
+         "rain": {"highest_hourly_chance_percent": 5}, "air_quality_index": {},
+         "alerts": [{"message": "Advisory: very dry air expected Thu 11:00 to Thu 19:00."}]}
+    assert not wrong_numbers("A high of 23°C at 3 pm. Very dry air from 11 am to 7 pm.", x)
+    assert "17:00" in wrong_numbers("Very dry air from 11 am to 5 pm.", x)[0]        # seen in a real run
