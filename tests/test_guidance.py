@@ -11,7 +11,8 @@ from agentweather.quality import prepare
 from agentweather.training import splits
 
 NAMES = [("rain_prob", "guided_boosting"), ("rain_prob", "guided_logistic"), ("temperature", "guided_ridge"),
-         ("temperature", "guided_boosting"), ("wind_speed", "guided_ridge"), ("aqi", "guided_boosting")]
+         ("temperature", "guided_boosting"), ("wind_speed", "guided_ridge"), ("aqi", "guided_boosting"),
+         ("rain_prob", "blend"), ("aqi", "blend")]
 
 
 def make_guidance(inputs):

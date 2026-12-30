@@ -141,5 +141,20 @@ class GuidedLogistic(Guided, Logistic):
     name = "guided_logistic"
 
 
-MODELS = {m.name: m for m in (RidgeModel, Logistic, RandomForest, GradientBoosting, GuidedBoosting, GuidedRidge,
+class Blend(Forecaster):
+    """Plain average of the random forest (long history, no guidance) and the guided linear model.
+
+    They fail in different ways, so the average is steadier than either."""
+    name, family = "blend", "Ensemble"
+
+    def fit(self, data, origins):
+        linear = GuidedLogistic if TARGETS[self.target].kind == "probability" else GuidedRidge
+        self.parts = [m(self.target).fit(data, origins) for m in (RandomForest, linear)]
+        return self
+
+    def raw(self, data, origins):
+        return np.mean([m.predict(data, origins) for m in self.parts], axis=0)
+
+
+MODELS = {m.name: m for m in (Blend, RidgeModel, Logistic, RandomForest, GradientBoosting, GuidedBoosting, GuidedRidge,
                               GuidedLogistic)}

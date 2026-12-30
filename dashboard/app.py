@@ -66,7 +66,8 @@ LABEL = {k: t.label for k, t in TARGETS.items()} | {"pm2_5": "PM2.5", "pm10": "P
 MODEL = {"persistence": "Persistence (baseline)", "seasonal_naive": "Same hour yesterday (baseline)",
          "climatology": "Climatology (baseline)", "ridge": "Ridge regression", "logistic": "Logistic regression",
          "random_forest": "Random forest", "gradient_boosting": "Gradient boosting", "sarimax": "SARIMAX", "lstm": "LSTM",
-         "guided_ridge": "Guided ridge", "guided_logistic": "Guided logistic", "guided_boosting": "Guided boosting"}
+         "guided_ridge": "Guided ridge", "guided_logistic": "Guided logistic", "guided_boosting": "Guided boosting",
+         "blend": "Blend (forest + guided)"}
 COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 SEVERITY = {"Advisory": "warning", "Warning": "serious", "Severe": "critical", "Emergency": "critical"}
 
