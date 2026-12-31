@@ -17,7 +17,7 @@ def due(job: str, now: datetime, state: Path = STATE) -> bool:
     try:
         if job == "train":
             last = json.loads((state / "training_report.json").read_text(encoding="utf-8"))["trained_at"]
-            return now - datetime.fromisoformat(last.replace("Z", "+00:00")) > timedelta(hours=16)
+            return now - datetime.fromisoformat(last.replace("Z", "+00:00")) > timedelta(hours=12)
         with sqlite3.connect(state / "ledger.db") as db:
             last = db.execute("SELECT MAX(issued_at) FROM forecasts WHERE mode='live'").fetchone()[0]
         return last < now.strftime("%Y-%m-%dT%H:00:00Z")

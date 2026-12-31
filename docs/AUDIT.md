@@ -23,8 +23,8 @@ The automated tests use synthetic weather. All accuracy figures come from real d
 | Documented imputation | PASS | REPORT section 2, automated test `test_imputation_uses_only_the_past`. Real data needed 1 fill |
 | Time and derived features | PASS | Hour, weekday, month, changes, rolling means, spreads, maxima in `features.py` |
 | Store features and observations in Hopsworks | PASS | 38,611 hours of observations and 38,611 of features written, read back and identical ([run](https://github.com/sobia-sattar/agentweather/actions/runs/52812966415)) |
-| Hourly job starts by itself | PASS | GitHub's timer started two runs that ingested data, ran all four agents and published ([20:25 UTC](https://github.com/sobia-sattar/agentweather/actions/runs/52833260517), [01:16 UTC](https://github.com/sobia-sattar/agentweather/actions/runs/52877292852)) |
-| A new forecast every hour | FAIL | The timer is set four times an hour, but GitHub started only two hourly runs between 20:25 UTC on 30 December and 05:10 UTC on 31 December. The dashboard shows the age of its forecast |
+| Hourly job starts by itself | PASS | GitHub's timer started four runs between 20:25 UTC on 30 December and 16:18 UTC on 31 December. Each ingested data, ran all four agents and published ([latest](https://github.com/sobia-sattar/agentweather/actions/runs/52998106913)) |
+| A new forecast every hour | FAIL | The timer is set four times an hour, but GitHub started only four hourly runs in 20 hours, 5 to 8 hours apart. The dashboard shows the age of its forecast |
 
 ## Historical backfill
 
@@ -62,7 +62,7 @@ The automated tests use synthetic weather. All accuracy figures come from real d
 | Fetch features from the Feature Store | PASS | The training record names "Hopsworks Feature Store" as its data source ([run](https://github.com/sobia-sattar/agentweather/actions/runs/52823232848)) |
 | Models in the Hopsworks Model Registry | PASS | All 9 production models stored. One was downloaded and gave the same forecast ([run](https://github.com/sobia-sattar/agentweather/actions/runs/52812966415)) |
 | Replace the model only if better on validation data | PASS | Seen on real data: in the last training two challengers beat production and replaced it, seven were refused ([run](https://github.com/sobia-sattar/agentweather/actions/runs/52823232848)) |
-| Daily training | NOT TESTED | The timer fired ([01:18 UTC, due 20:42](https://github.com/sobia-sattar/agentweather/actions/runs/52877570423)), but the run correctly skipped training because the models were under 6 hours old. Training itself ran nine times when started by hand, all green |
+| Daily training | NOT TESTED | The timer fired twice ([01:18 UTC](https://github.com/sobia-sattar/agentweather/actions/runs/52877570423), [09:50 UTC](https://github.com/sobia-sattar/agentweather/actions/runs/52942861398)), and both runs skipped training because the models were under 16 hours old. The limit is now 12 hours. Automatic training after drift did run, see the Drift Agent |
 
 ## Agents
 
@@ -77,8 +77,8 @@ The automated tests use synthetic weather. All accuracy figures come from real d
 | Weather Report Agent: daily and after a new alert | PASS | Test covers first, same day, new alert, repeat alert and next day. Both cases seen in real runs |
 | Drift Agent: data drift | PASS | PSI and KS on 8 inputs, real run. A shifted series triggers it in tests |
 | Drift Agent: model drift | PASS | Live error against usual validation error, real run. It flags temperature (above the limit of 1.35) |
-| Drift Agent triggers extra training | PASS | [Drill on GitHub](https://github.com/sobia-sattar/agentweather/actions/runs/52721263308) started a real [training run](https://github.com/sobia-sattar/agentweather/actions/runs/52721475290). The limit of one per 20 hours held in later runs |
-| Drift Agent alerts the team | PASS | The drill opened [issue 1](https://github.com/sobia-sattar/agentweather/issues/1) |
+| Drift Agent triggers extra training | PASS | Real case, nobody involved: a [timed hourly run](https://github.com/sobia-sattar/agentweather/actions/runs/52998106913) found the live temperature error above its limit and started [training](https://github.com/sobia-sattar/agentweather/actions/runs/52999458635), which succeeded. The limit of one per 20 hours held in earlier runs |
+| Drift Agent alerts the team | PASS | A drill opened [issue 1](https://github.com/sobia-sattar/agentweather/issues/1). In the first real case on 31 December no message was sent. Fixed, with a test for that case, but not yet seen again in a real run |
 | LLM writes alerts and reports | PASS | Qwen 2.5 (3B), run on GitHub's machine: 7 accepted answers. The current bulletin and alert are among them ([run](https://github.com/sobia-sattar/agentweather/actions/runs/52821614514)) |
 | Groq API | NOT TESTED | Client covered by mocked tests. Never called: sign-up failed on Groq's side three times |
 | LLM fallbacks | PASS | Tests: retry, second model, daily budget, wrong numbers and times rejected, template. In real runs four faulty answers were rejected and the template took over |
@@ -154,9 +154,10 @@ The automated tests use synthetic weather. All accuracy figures come from real d
 16. The timer files were last committed under an account without access to the repository.
 17. AQICN's "nearest station" for Karachi was in Ahmedabad, India. Only live stations within 60 km count now.
 18. The bulletin check could miss a wrong clock time.
+19. The team was not told about real drift when it was first found during a training run. Every retraining is now announced.
 
 ## To close the rest
 
 - **Every hour:** GitHub does not guarantee its timers. An outside scheduler that starts the hourly workflow would close this row.
-- **Daily training:** closes when a timer finds models older than 16 hours and trains them.
+- **Daily training:** closes when a timer finds models older than 12 hours and trains them.
 - **Groq (optional):** create a key at https://console.groq.com and add it as `GROQ_API_KEY` under **Settings > Secrets and variables > Actions**.

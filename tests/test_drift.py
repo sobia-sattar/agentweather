@@ -5,6 +5,7 @@ from agentweather.agents.context import Context
 from agentweather.agents.graph import run_agents
 from agentweather.drift import data_drift, model_drift, psi
 from agentweather.features import Dataset
+from agentweather.ledger import iso, now_utc
 from agentweather.registry import ModelRegistry
 from agentweather.quality import prepare
 
@@ -53,3 +54,22 @@ def test_model_drift_ratio(data):
     assert bad["drifted"] and abs(bad["value"] - 3) < 0.01
     few = find(model_drift(forecasts(data, 3.0).tail(10), data, {"temperature": 1.0}))
     assert not few["drifted"] and few["value"] is None
+
+
+def test_team_hears_about_a_retraining_for_drift_found_earlier(data, ledger, monkeypatch):
+    """Seen on 31 December 2026: the first finding came up in a training run, which tells nobody."""
+    from agentweather.agents import drift as module
+    event = {"kind": "model", "subject": "temperature", "value": 1.6, "threshold": 1.35,
+             "drifted": 1, "detail": "{}"}
+    monkeypatch.setattr(module, "data_drift", lambda *_: [])
+    monkeypatch.setattr(module, "model_drift", lambda *_: [dict(event)])
+    ctx = Context(data, ledger, ModelRegistry())
+    now = iso(now_utc())
+    ledger.insert("runs", run_id="t", started_at=now, finished_at=now, kind="training", status="ok")
+    first = module.drift(ctx, ledger.start_run("agents"))["detail"]
+    second = module.drift(ctx, ledger.start_run("agents"))["detail"]
+    assert (first["retrain"], first["alert_team"], second["alert_team"]) == (False, True, False)
+    with ledger.connect() as db:
+        db.execute("DELETE FROM runs WHERE run_id='t'")                      # the pause after training is over
+    third = module.drift(ctx, ledger.start_run("agents"))["detail"]
+    assert third["retrain"] and third["alert_team"]

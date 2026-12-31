@@ -56,7 +56,8 @@ def drift(ctx: Context, run_id: str) -> dict:
     taken = "retraining requested" if retrain else (f"held: {note.split('; ')[-1]}" if note else "logged, below the retraining rule")
     ctx.ledger.insert_many("drift_events", [dict(run_id=run_id, checked_at=iso(now_utc()), **e,
                                                  action=taken if e["drifted"] else "none") for e in events])
+    # A retraining is always announced: the first finding may have come up in a run that sends no messages
     checked = sum(e["value"] is not None for e in events)
     decision = f"Retrain: {note}" if retrain else (f"Hold: {note}" if note else "No action: within limits")
     return {"decision": decision, "detail": {"retrain": retrain, "checked": checked, "data_drift": data_hits,
-                                             "model_drift": model_hits, "alert_team": bool(fresh)}}
+                                             "model_drift": model_hits, "alert_team": bool(fresh) or retrain}}
