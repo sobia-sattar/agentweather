@@ -1,10 +1,10 @@
 # Final engineering audit
 
-30 December 2026. Checked against the full 10Pearls brief (due 11 January 2027).
+31 December 2026. Checked against the full 10Pearls brief (due 11 January 2027).
 
-**Verdict: published, deployed and working on real Karachi data, with Hopsworks, OpenWeather and AQICN connected and tested.** What is left is proof that GitHub's timers fire, and Groq, whose role a local model fills.
+**Verdict: published, deployed and working on real Karachi data, with Hopsworks, OpenWeather and AQICN connected and tested.** GitHub's timers start the hourly job, but not every hour. Also left: a training run started by the timer, and Groq, whose role a local model fills.
 
-71 requirements: **68 PASS, 0 FAIL, 3 NOT TESTED**
+72 requirements: **69 PASS, 1 FAIL, 2 NOT TESTED**
 
 - PASS: seen working in a real run or an automated test, named in the evidence.
 - FAIL: required and not done.
@@ -23,7 +23,8 @@ The automated tests use synthetic weather. All accuracy figures come from real d
 | Documented imputation | PASS | REPORT section 2, automated test `test_imputation_uses_only_the_past`. Real data needed 1 fill |
 | Time and derived features | PASS | Hour, weekday, month, changes, rolling means, spreads, maxima in `features.py` |
 | Store features and observations in Hopsworks | PASS | 38,611 hours of observations and 38,611 of features written, read back and identical ([run](https://github.com/sobia-sattar/agentweather/actions/runs/52812966415)) |
-| Run every hour | NOT TESTED | The job ran nine times when started by hand, all green ([latest](https://github.com/sobia-sattar/agentweather/actions/runs/52821614514)). GitHub had started none from the timer by 20:02 UTC on 30 December, 13 hours after the repository was created |
+| Hourly job starts by itself | PASS | GitHub's timer started two runs that ingested data, ran all four agents and published ([20:25 UTC](https://github.com/sobia-sattar/agentweather/actions/runs/52833260517), [01:16 UTC](https://github.com/sobia-sattar/agentweather/actions/runs/52877292852)) |
+| A new forecast every hour | FAIL | The timer is set four times an hour, but GitHub started only two hourly runs between 20:25 UTC on 30 December and 05:10 UTC on 31 December. The dashboard shows the age of its forecast |
 
 ## Historical backfill
 
@@ -61,7 +62,7 @@ The automated tests use synthetic weather. All accuracy figures come from real d
 | Fetch features from the Feature Store | PASS | The training record names "Hopsworks Feature Store" as its data source ([run](https://github.com/sobia-sattar/agentweather/actions/runs/52823232848)) |
 | Models in the Hopsworks Model Registry | PASS | All 9 production models stored. One was downloaded and gave the same forecast ([run](https://github.com/sobia-sattar/agentweather/actions/runs/52812966415)) |
 | Replace the model only if better on validation data | PASS | Seen on real data: in the last training two challengers beat production and replaced it, seven were refused ([run](https://github.com/sobia-sattar/agentweather/actions/runs/52823232848)) |
-| Daily training | NOT TESTED | Training ran nine times on GitHub, all green ([latest](https://github.com/sobia-sattar/agentweather/actions/runs/52823232848)). None was started by the daily timer yet, which is due at 20:42 UTC |
+| Daily training | NOT TESTED | The timer fired ([01:18 UTC, due 20:42](https://github.com/sobia-sattar/agentweather/actions/runs/52877570423)), but the run correctly skipped training because the models were under 6 hours old. Training itself ran nine times when started by hand, all green |
 
 ## Agents
 
@@ -156,5 +157,6 @@ The automated tests use synthetic weather. All accuracy figures come from real d
 
 ## To close the rest
 
-- **Timers:** nothing to do but wait. The rows close once the Actions tab shows runs marked "scheduled". GitHub's timers have been running many hours late this month.
+- **Every hour:** GitHub does not guarantee its timers. An outside scheduler that starts the hourly workflow would close this row.
+- **Daily training:** closes when a timer finds models older than 16 hours and trains them.
 - **Groq (optional):** create a key at https://console.groq.com and add it as `GROQ_API_KEY` under **Settings > Secrets and variables > Actions**.

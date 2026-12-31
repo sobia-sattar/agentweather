@@ -239,5 +239,5 @@ For Groq, the Llama 3.3 70B model that many guides use was retired in August 202
 - Drift limits for inputs are calibrated on past fortnights, which vary a lot. Small shifts will not trigger them.
 - No hour above 50 km/h wind occurred in the test year, so the wind alert is untested on real events.
 - SHAP explains the gradient boosting model. Where another model is in production, the dashboard says so.
-- GitHub starts timers late. A December 2026 analysis of 392 public workflows measured a median delay of over 8 hours ([source](https://dev.to/nsakenov/how-late-do-github-actions-cron-jobs-run-320c)). The dashboard shows the age of its forecast and warns after 3 hours.
+- GitHub starts timers late. A December 2026 analysis of 392 public workflows measured a median delay of over 8 hours ([source](https://dev.to/nsakenov/how-late-do-github-actions-cron-jobs-run-320c)). In this repository the first timed hourly runs came at 20:25 and 01:16 UTC, so forecasts are not renewed every hour. The dashboard shows the age of its forecast and warns after 3 hours.
 - Alerts are automated guidance and not official warnings.
