@@ -181,7 +181,7 @@ The real service was first used on 30 December 2026 ([run](https://github.com/so
 | Check connected services | Mondays 06:25 | Writes, reads back and compares |
 | Tests | Every push | Lint and tests |
 
-Drift starts training through the same workflow. On 31 December 2026 this happened for real and without anyone's help: a [timed hourly run](https://github.com/sobia-sattar/agentweather/actions/runs/52998106913) found the live temperature error above its limit and started a [training run](https://github.com/sobia-sattar/agentweather/actions/runs/52999458635). The message to the team was missed that time. The cause was found and fixed, and the next real finding opened an issue by itself. The daily timer first trained the models on 1 January 2027.
+Drift starts training through the same workflow. On 31 December 2026 this happened for real and without anyone's help: a [timed hourly run](https://github.com/sobia-sattar/agentweather/actions/runs/52998106913) found the live temperature error above its limit and started a [training run](https://github.com/sobia-sattar/agentweather/actions/runs/52999458635). The message to the team was missed that time. The cause was found and fixed, and the next alert opened an issue by itself. That alert also named rain by mistake, because the expected error in a dry month is almost zero. This is fixed too. The daily timer first trained the models on 1 January 2027.
 
 ## 8. Dashboard
 
