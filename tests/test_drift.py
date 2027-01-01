@@ -73,3 +73,11 @@ def test_team_hears_about_a_retraining_for_drift_found_earlier(data, ledger, mon
         db.execute("DELETE FROM runs WHERE run_id='t'")                      # the pause after training is over
     third = module.drift(ctx, ledger.start_run("agents"))["detail"]
     assert third["retrain"] and third["alert_team"]
+
+
+def test_a_trace_of_rain_in_a_dry_month_is_not_drift():
+    """Seen on 1 January 2027: 0.009 mm of live error counted as 28 times the error expected for January."""
+    from agentweather.agents.drift import expected_error
+    rain = {"expected_rmse": 0.425, "expected_rmse_by_month": {"1": 0.0003, "7": 0.656, "12": 0.0}}
+    assert 0.009 / expected_error(rain, 1) < 1.35 and 0.009 / expected_error(rain, 12) < 1.35
+    assert expected_error(rain, 7) == 0.656 and expected_error({"expected_rmse": 0.8}, 1) == 0.8 and expected_error(None, 1) is None

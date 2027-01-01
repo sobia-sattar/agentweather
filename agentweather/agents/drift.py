@@ -13,9 +13,13 @@ from .context import Context
 
 
 def expected_error(meta: dict | None, month: int) -> float | None:
-    """Validation error for this calendar month, so a hard season does not look like drift."""
-    meta = meta or {}
-    return (meta.get("expected_rmse_by_month") or {}).get(str(month)) or meta.get("expected_rmse")
+    """Validation error for this calendar month, so a hard season does not look like drift. It never counts as
+    less than a quarter of the yearly error: in a dry month rain error is near zero and a trace would look like drift."""
+    year = (meta or {}).get("expected_rmse")
+    by_month = ((meta or {}).get("expected_rmse_by_month") or {}).get(str(month))
+    if by_month is None or not year:
+        return by_month or year
+    return max(by_month, year / 4)
 
 
 def name(key: str) -> str:
