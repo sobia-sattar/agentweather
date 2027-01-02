@@ -1,0 +1,39 @@
+{
+ "checked_at": "2026-12-30T19:16:19Z",
+ "run": "52821222348",
+ "services": {
+  "Hopsworks": {
+   "status": "ok",
+   "detail": {
+    "login": "project agentweatherr_project",
+    "feature group observations": "38611 hours and 15 columns written, read back and identical",
+    "feature group features": "38611 hours and 106 columns written, read back and identical",
+    "feature group guidance": "26328 hours and 16 columns written, read back and identical",
+    "feature group forecasts": "1656 rows read back",
+    "feature group logs": "1840 rows read back",
+    "model registry": "9 models stored. temperature v1 downloaded, same forecast"
+   }
+  },
+  "OpenWeather": {
+   "status": "ok",
+   "detail": {
+    "current": "15.07 \u00b0C in Karachi at 2026-12-30T19:10:49Z",
+    "air history": "49 hours to 2026-12-30T18:00:00Z"
+   }
+  },
+  "AQICN": {
+   "status": "ok",
+   "detail": {
+    "stations": "0 within 60 km",
+    "name search": "Karachi US Consulate, Pakistan (AQI -, last seen 2025-03-04 16:00:00, 2 km); afion karachisar; Afyon, Turkey (AQI 23, last seen 2026-12-30 17:00:00, 3745 km); afion karachisar; Merkez (Karayollar\u0131), Turkey (AQI 19, last seen 2026-12-30 17:00:00, 3743 km)",
+    "current": "no station in the city has reported in the last 6 hours, so AQI comes from CAMS"
+   }
+  },
+  "Groq": {
+   "status": "not connected",
+   "detail": {
+    "missing": "GROQ_API_KEY"
+   }
+  }
+ }
+}

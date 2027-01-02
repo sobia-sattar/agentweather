@@ -1,0 +1,11 @@
+{
+ "aqi": 3,
+ "temperature": 4,
+ "humidity": 2,
+ "precipitation": 4,
+ "uv_index": 1,
+ "wind_speed": 2,
+ "wind_u": 2,
+ "wind_v": 3,
+ "rain_prob": 3
+}
